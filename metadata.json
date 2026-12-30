@@ -1,0 +1,6 @@
+{
+  "name": "Resonance",
+  "description": "Play XO, UNO, Domino, Moroccan Lkarta, Animal Quiz, Goalball, and Tennis online with friends, tables, and live voice chat.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

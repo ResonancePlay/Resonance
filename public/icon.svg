@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" fill="none">
+  <rect width="512" height="512" rx="112" fill="#0E1116" />
+  <rect x="28" y="28" width="456" height="456" rx="88" fill="#161B22" stroke="#262F3B" stroke-width="6" />
+  <!-- Subtle XO Grid -->
+  <line x1="256" y1="92" x2="256" y2="420" stroke="#28313E" stroke-width="8" stroke-linecap="round" />
+  <line x1="92" y1="256" x2="420" y2="256" stroke="#28313E" stroke-width="8" stroke-linecap="round" />
+  <!-- Top-Left: Brass X -->
+  <line x1="128" y1="128" x2="216" y2="216" stroke="#E5A93B" stroke-width="26" stroke-linecap="round" />
+  <line x1="216" y1="128" x2="128" y2="216" stroke="#E5A93B" stroke-width="26" stroke-linecap="round" />
+  <!-- Top-Right: Teal O -->
+  <circle cx="340" cy="172" r="46" stroke="#2DC4B6" stroke-width="24" />
+  <!-- Bottom-Left: Teal O -->
+  <circle cx="172" cy="340" r="46" stroke="#2DC4B6" stroke-width="24" />
+  <!-- Bottom-Right: Brass X -->
+  <line x1="296" y1="296" x2="384" y2="384" stroke="#E5A93B" stroke-width="26" stroke-linecap="round" />
+  <line x1="384" y1="296" x2="296" y2="384" stroke="#E5A93B" stroke-width="26" stroke-linecap="round" />
+</svg>
