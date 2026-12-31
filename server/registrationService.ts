@@ -8,7 +8,6 @@ const __dirname = path.dirname(__filename);
 const DATA_DIR = path.resolve(__dirname, '../data');
 const REGISTRATIONS_FILE = path.resolve(DATA_DIR, 'registrations.json');
 
-export const DEFAULT_OWNER_EMAIL = 'abdelkarim.idboukhlik@um5r.ac.ma';
 const MAX_STORED_REGISTRATIONS = 5000;
 const RATE_LIMIT_WINDOW_MS = 10 * 60 * 1000;
 const RATE_LIMIT_MAX_PER_IP = 8;
@@ -61,10 +60,11 @@ export interface RegistrationResult {
   emailSent: boolean;
 }
 
+/** Returns the notification recipient, or '' when OWNER_EMAIL is unset or invalid. */
 function getOwnerEmail(): string {
   const raw = String(process.env.OWNER_EMAIL || '').trim();
   if (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(raw)) return raw;
-  return DEFAULT_OWNER_EMAIL;
+  return '';
 }
 
 function stripControls(value: string): string {
@@ -375,6 +375,7 @@ async function tryDeliverEmail(record: {
   createdAt: string;
 }): Promise<{ emailSent: boolean; deliveryMode: 'resend' | 'smtp' | 'queued' }> {
   const ownerEmail = getOwnerEmail();
+  if (!ownerEmail) return { emailSent: false, deliveryMode: 'queued' };
   const { subject, text, html } = buildMailContent(record);
 
   if (String(process.env.RESEND_API_KEY || '').trim()) {
@@ -403,6 +404,7 @@ async function tryDeliverEmail(record: {
 }
 
 export function isEmailDeliveryConfigured(): boolean {
+  if (!getOwnerEmail()) return false;
   const hasResend = Boolean(String(process.env.RESEND_API_KEY || '').trim());
   const hasSmtp = Boolean(
     String(process.env.SMTP_HOST || '').trim() &&
