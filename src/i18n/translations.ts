@@ -234,6 +234,7 @@ export interface TranslationStrings {
   communityTitle: string;
   communitySubtitle: string;
   onlineLabel: (count: number) => string;
+  recentLabel: (count: number) => string;
   friendsCount: (count: number) => string;
   pendingRequestsCount: (count: number) => string;
   refresh: string;
@@ -242,6 +243,12 @@ export interface TranslationStrings {
   wantsFriend: string;
   accept: string;
   onlinePlayersTitle: (count: number) => string;
+  onlineSectionTitle: (count: number) => string;
+  recentSectionTitle: (count: number) => string;
+  activeJustNow: string;
+  activeMinutesAgo: (mins: number) => string;
+  activeHoursAgo: (hours: number) => string;
+  activeRecently: string;
   searchOnlinePlaceholder: string;
   noMatchingPlayers: string;
   statusPlaying: (game: string, inVoice: boolean) => string;
@@ -459,6 +466,7 @@ const en: TranslationStrings = {
   communityTitle: 'Community & Online Players',
   communitySubtitle: 'Find online players, send friend requests, chat live, and invite friends to your table.',
   onlineLabel: (c) => `${c} online`,
+  recentLabel: (c) => `${c} recent`,
   friendsCount: (c) => `${c} ${c === 1 ? 'friend' : 'friends'}`,
   pendingRequestsCount: (c) => `${c} pending ${c === 1 ? 'request' : 'requests'}`,
   refresh: 'Refresh',
@@ -466,9 +474,15 @@ const en: TranslationStrings = {
   friendRequestsTitle: (c) => `Friend Requests (${c})`,
   wantsFriend: 'wants to be your friend',
   accept: 'Accept',
-  onlinePlayersTitle: (c) => `Online Players (${c})`,
-  searchOnlinePlaceholder: 'Search online players...',
-  noMatchingPlayers: 'No matching players online right now.',
+  onlinePlayersTitle: (c) => `Players (${c})`,
+  onlineSectionTitle: (c) => `Online (${c})`,
+  recentSectionTitle: (c) => `Recently active · 24h (${c})`,
+  activeJustNow: 'Active just now',
+  activeMinutesAgo: (m) => `Active ${m}m ago`,
+  activeHoursAgo: (h) => `Active ${h}h ago`,
+  activeRecently: 'Active recently',
+  searchOnlinePlaceholder: 'Search online and recently active players...',
+  noMatchingPlayers: 'No matching online or recently active players.',
   statusPlaying: (g, v) => `Playing ${g}${v ? ' · In voice' : ''}`,
   statusWaiting: (g) => `Waiting in ${g}`,
   statusInLobby: 'In lobby',
@@ -476,7 +490,7 @@ const en: TranslationStrings = {
   requestSent: 'Request sent',
   addFriend: 'Add Friend',
   friendsTitle: (c) => `Friends (${c})`,
-  noFriendsYet: 'No friends added yet. Send a friend request to any online player above to chat directly and invite them to games.',
+  noFriendsYet: 'No friends added yet. Send a friend request to any player above to chat directly and invite them to games.',
   onlineNow: 'Online now',
   offlineLabel: 'Offline',
   message: 'Message',
@@ -679,6 +693,7 @@ const ar: TranslationStrings = {
   communityTitle: 'المجتمع واللاعبون المتصلون',
   communitySubtitle: 'ابحث عن اللاعبين المتصلين، أرسل طلبات صداقة، دردش مباشرة وادعُ أصدقاءك لطاولتك.',
   onlineLabel: (c) => `${c} متصل`,
+  recentLabel: (c) => `${c} نشط مؤخراً`,
   friendsCount: (c) => `${c} أصدقاء`,
   pendingRequestsCount: (c) => `${c} طلبات معلقة`,
   refresh: 'تحديث',
@@ -686,9 +701,15 @@ const ar: TranslationStrings = {
   friendRequestsTitle: (c) => `طلبات الصداقة (${c})`,
   wantsFriend: 'يريد إضافتك كصديق',
   accept: 'قبول',
-  onlinePlayersTitle: (c) => `اللاعبون المتصلون (${c})`,
-  searchOnlinePlaceholder: 'ابحث عن لاعبين متصلين...',
-  noMatchingPlayers: 'لا يوجد لاعبون مطابقون متصلون حالياً.',
+  onlinePlayersTitle: (c) => `اللاعبون (${c})`,
+  onlineSectionTitle: (c) => `متصلون الآن (${c})`,
+  recentSectionTitle: (c) => `نشطون مؤخراً · 24 ساعة (${c})`,
+  activeJustNow: 'نشط قبل قليل',
+  activeMinutesAgo: (m) => `نشط قبل ${m} د`,
+  activeHoursAgo: (h) => `نشط قبل ${h} س`,
+  activeRecently: 'نشط مؤخراً',
+  searchOnlinePlaceholder: 'ابحث عن اللاعبين المتصلين والنشطين مؤخراً...',
+  noMatchingPlayers: 'لا يوجد لاعبون متصلون أو نشطون مؤخراً مطابقون.',
   statusPlaying: (g, v) => `يلعب ${g}${v ? ' · في الصوت' : ''}`,
   statusWaiting: (g) => `ينتظر في ${g}`,
   statusInLobby: 'في الردهة',
@@ -696,7 +717,7 @@ const ar: TranslationStrings = {
   requestSent: 'تم الإرسال',
   addFriend: 'إضافة صديق',
   friendsTitle: (c) => `الأصدقاء (${c})`,
-  noFriendsYet: 'لم تضف أصدقاء بعد. أرسل طلب صداقة لأي لاعب متصل للدردشة ودعوته للعب.',
+  noFriendsYet: 'لم تضف أصدقاء بعد. أرسل طلب صداقة لأي لاعب للدردشة ودعوته للعب.',
   onlineNow: 'متصل الآن',
   offlineLabel: 'غير متصل',
   message: 'رسالة',
@@ -899,6 +920,7 @@ const pl: TranslationStrings = {
   communityTitle: 'Społeczność i gracze online',
   communitySubtitle: 'Znajduj graczy online, wysyłaj zaproszenia do znajomych, rozmawiaj i zapraszaj do gry.',
   onlineLabel: (c) => `${c} online`,
+  recentLabel: (c) => `${c} ostatnio`,
   friendsCount: (c) => `${c} znajomych`,
   pendingRequestsCount: (c) => `${c} oczekujących zaproszeń`,
   refresh: 'Odśwież',
@@ -906,9 +928,15 @@ const pl: TranslationStrings = {
   friendRequestsTitle: (c) => `Zaproszenia do znajomych (${c})`,
   wantsFriend: 'chce zostać Twoim znajomym',
   accept: 'Akceptuj',
-  onlinePlayersTitle: (c) => `Gracze online (${c})`,
-  searchOnlinePlaceholder: 'Szukaj graczy online...',
-  noMatchingPlayers: 'Brak pasujących graczy online.',
+  onlinePlayersTitle: (c) => `Gracze (${c})`,
+  onlineSectionTitle: (c) => `Online (${c})`,
+  recentSectionTitle: (c) => `Ostatnio aktywni · 24h (${c})`,
+  activeJustNow: 'Aktywny przed chwilą',
+  activeMinutesAgo: (m) => `Aktywny ${m} min temu`,
+  activeHoursAgo: (h) => `Aktywny ${h} godz. temu`,
+  activeRecently: 'Aktywny niedawno',
+  searchOnlinePlaceholder: 'Szukaj graczy online i ostatnio aktywnych...',
+  noMatchingPlayers: 'Brak pasujących graczy online lub ostatnio aktywnych.',
   statusPlaying: (g, v) => `Gra w ${g}${v ? ' · Na głosie' : ''}`,
   statusWaiting: (g) => `Czeka w ${g}`,
   statusInLobby: 'W lobby',
@@ -1124,6 +1152,7 @@ const es: TranslationStrings = {
   communityTitle: 'Comunidad y jugadores en línea',
   communitySubtitle: 'Encuentra jugadores en línea, envía solicitudes de amistad, chatea en vivo e invita a tu mesa.',
   onlineLabel: (c) => `${c} en línea`,
+  recentLabel: (c) => `${c} recientes`,
   friendsCount: (c) => `${c} ${c === 1 ? 'amigo' : 'amigos'}`,
   pendingRequestsCount: (c) => `${c} ${c === 1 ? 'solicitud pendiente' : 'solicitudes pendientes'}`,
   refresh: 'Actualizar',
@@ -1131,9 +1160,15 @@ const es: TranslationStrings = {
   friendRequestsTitle: (c) => `Solicitudes de amistad (${c})`,
   wantsFriend: 'quiere ser tu amigo',
   accept: 'Aceptar',
-  onlinePlayersTitle: (c) => `Jugadores en línea (${c})`,
-  searchOnlinePlaceholder: 'Buscar jugadores en línea...',
-  noMatchingPlayers: 'No hay jugadores coincidentes en línea ahora mismo.',
+  onlinePlayersTitle: (c) => `Jugadores (${c})`,
+  onlineSectionTitle: (c) => `En línea (${c})`,
+  recentSectionTitle: (c) => `Activos recientemente · 24h (${c})`,
+  activeJustNow: 'Activo hace un momento',
+  activeMinutesAgo: (m) => `Activo hace ${m} min`,
+  activeHoursAgo: (h) => `Activo hace ${h} h`,
+  activeRecently: 'Activo recientemente',
+  searchOnlinePlaceholder: 'Buscar jugadores en línea y recientes...',
+  noMatchingPlayers: 'No hay jugadores coincidentes en línea ni recientes.',
   statusPlaying: (g, v) => `Jugando ${g}${v ? ' · En voz' : ''}`,
   statusWaiting: (g) => `Esperando en ${g}`,
   statusInLobby: 'En la sala',
@@ -1141,7 +1176,7 @@ const es: TranslationStrings = {
   requestSent: 'Solicitud enviada',
   addFriend: 'Añadir amigo',
   friendsTitle: (c) => `Amigos (${c})`,
-  noFriendsYet: 'Aún no tienes amigos añadidos. Envía una solicitud a cualquier jugador en línea para chatear e invitarle a jugar.',
+  noFriendsYet: 'Aún no tienes amigos añadidos. Envía una solicitud a cualquier jugador para chatear e invitarle a jugar.',
   onlineNow: 'En línea ahora',
   offlineLabel: 'Desconectado',
   message: 'Mensaje',

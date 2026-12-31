@@ -258,18 +258,23 @@ export const COUNTRY_DIAL_CODES: CountryDialCode[] = [
 export const DEFAULT_COUNTRY_ISO = 'MA';
 
 export function detectDefaultCountryIso(locale: 'en' | 'ar' | 'pl' | 'es'): string {
-  if (locale === 'pl') return 'PL';
-  if (locale === 'es') return 'ES';
-  if (locale === 'ar') return 'MA';
   try {
-    const nav = navigator.language || '';
-    const region = nav.split('-')[1]?.toUpperCase();
-    if (region && COUNTRY_DIAL_CODES.some((c) => c.iso === region)) {
-      return region;
+    const candidates =
+      Array.isArray(navigator.languages) && navigator.languages.length > 0
+        ? navigator.languages
+        : [navigator.language || ''];
+    for (const tag of candidates) {
+      const region = tag.split('-')[1]?.toUpperCase();
+      if (region && COUNTRY_DIAL_CODES.some((c) => c.iso === region)) {
+        return region;
+      }
     }
   } catch {
     // ignore
   }
+  if (locale === 'pl') return 'PL';
+  if (locale === 'es') return 'ES';
+  if (locale === 'ar') return 'MA';
   return DEFAULT_COUNTRY_ISO;
 }
 

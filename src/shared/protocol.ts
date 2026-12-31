@@ -349,7 +349,9 @@ export type GameAction =
 export interface OnlineUser {
   id: string;
   name: string;
-  status: 'lobby' | 'waiting' | 'playing' | 'spectating';
+  status: 'lobby' | 'waiting' | 'playing' | 'spectating' | 'recent';
+  online?: boolean;
+  lastActiveAt?: number;
   gameType?: GameType;
   roomCode?: string;
   inVoice?: boolean;
@@ -368,6 +370,7 @@ export interface FriendSummary {
   name: string;
   online: boolean;
   status: 'offline' | 'lobby' | 'waiting' | 'playing' | 'spectating';
+  lastActiveAt?: number;
   gameType?: GameType;
   roomCode?: string;
 }

@@ -18,7 +18,9 @@ import {
   VolumeX,
 } from 'lucide-react';
 import { AccessibilityModal } from './components/AccessibilityModal';
+import { BottomNav, type MainTab } from './components/BottomNav';
 import { CommunityView } from './components/CommunityView';
+import { DeleteAccountFlow, type DeletionReasonId } from './components/DeleteAccountFlow';
 import { GameBoard } from './components/GameBoard';
 import { AnimalsTable } from './components/games/AnimalsTable';
 import { DominoTable } from './components/games/DominoTable';
@@ -33,13 +35,19 @@ import { GameVoiceDock } from './components/GameVoiceDock';
 import { LanguageSwitcher } from './components/LanguageSwitcher';
 import { LobbyView, type LocalStats } from './components/LobbyView';
 import { MarkIcon } from './components/MarkIcon';
+import { MessagesView } from './components/MessagesView';
 import {
+  clearStoredProfile,
+  isAccountDeactivated,
   loadStoredProfile,
   OnboardingGate,
+  saveStoredProfile,
+  setAccountDeactivated,
   type PlayerProfile,
 } from './components/OnboardingGate';
 import { LeaveTableDialog } from './components/LeaveTableDialog';
 import { MatchHud } from './components/MatchHud';
+import { ProfileView } from './components/ProfileView';
 import { TableOptionsDrawer } from './components/TableOptionsDrawer';
 import { CreateTableModal, JoinTableModal } from './components/TablesPanel';
 import { VoiceStudioModal } from './components/VoiceStudioModal';
@@ -277,10 +285,31 @@ function saveStats(stats: LocalStats): void {
   }
 }
 
-type ActiveTab = 'games' | 'community';
+const DM_READ_KEY = 'resonance_dm_read_at_v1';
+
+function loadDmReadState(): Record<string, number> {
+  try {
+    const raw = localStorage.getItem(DM_READ_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? (parsed as Record<string, number>) : {};
+  } catch {
+    return {};
+  }
+}
+
+function saveDmReadState(next: Record<string, number>): void {
+  try {
+    localStorage.setItem(DM_READ_KEY, JSON.stringify(next));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+type ActiveTab = 'games' | 'community' | 'messages' | 'profile';
 
 type SubPage =
-  | { name: 'create-table' }
+  | { name: 'create-table'; initialGame?: GameType }
   | { name: 'join-table' }
   | { name: 'settings' }
   | { name: 'voice-studio' }
@@ -384,6 +413,12 @@ export default function App() {
   const [tableOptionsOpen, setTableOptionsOpen] = useState(false);
   const [voiceSheetOpen, setVoiceSheetOpen] = useState(false);
   const [leaveDialogOpen, setLeaveDialogOpen] = useState(false);
+  const [deleteFlowOpen, setDeleteFlowOpen] = useState(false);
+  const [accountDeactivated, setAccountDeactivatedState] = useState<boolean>(() =>
+    isAccountDeactivated()
+  );
+  const [selectedDmPeer, setSelectedDmPeer] = useState<{ id: string; name: string } | null>(null);
+  const [dmLastRead, setDmLastRead] = useState<Record<string, number>>(() => loadDmReadState());
   const [offline, setOffline] = useState<OfflineSession | null>(null);
   const [offlineMatch, setOfflineMatch] = useState<MatchState | null>(null);
   const recordedOfflineRoundRef = useRef<number | null>(null);
@@ -1562,6 +1597,130 @@ export default function App() {
     }
   }, [mp.room, handleLeaveOnline]);
 
+  const handleMarkThreadRead = useCallback((peerId: string) => {
+    setDmLastRead((prev) => {
+      const nowTs = Date.now();
+      if ((prev[peerId] || 0) >= nowTs - 150) return prev;
+      const next = { ...prev, [peerId]: nowTs };
+      saveDmReadState(next);
+      return next;
+    });
+  }, []);
+
+  const handleMessageUser = useCallback(
+    (userId: string, userName: string) => {
+      setSelectedDmPeer({ id: userId, name: userName });
+      handleMarkThreadRead(userId);
+      setActiveTab('messages');
+    },
+    [handleMarkThreadRead]
+  );
+
+  const handleSaveProfile = useCallback(
+    (next: PlayerProfile) => {
+      saveStoredProfile(next);
+      setPlayerProfile(next);
+      setPlayerName(next.nickname);
+      saveStoredPlayerName(next.nickname);
+      a11y.announceOnly(
+        locale === 'ar'
+          ? 'تم حفظ بيانات ملفك الشخصي.'
+          : locale === 'es'
+            ? 'Perfil guardado.'
+            : locale === 'pl'
+              ? 'Profil zapisany.'
+              : 'Profile saved.'
+      );
+    },
+    [a11y, locale]
+  );
+
+  const handleDeactivateAccount = useCallback(() => {
+    if (mp.room) handleLeaveOnline();
+    setOffline(null);
+    setOfflineMatch(null);
+    setTableOptionsOpen(false);
+    setVoiceSheetOpen(false);
+    clearSubPages();
+    setAccountDeactivated(true);
+    setAccountDeactivatedState(true);
+    a11y.announceOnly(
+      locale === 'ar'
+        ? 'تم تعطيل حسابك مؤقتاً.'
+        : locale === 'es'
+          ? 'Tu cuenta está desactivada temporalmente.'
+          : locale === 'pl'
+            ? 'Twoje konto zostało tymczasowo dezaktywowane.'
+            : 'Your account has been temporarily deactivated.'
+    );
+  }, [mp.room, handleLeaveOnline, clearSubPages, a11y, locale]);
+
+  const handleReactivateAccount = useCallback(() => {
+    setAccountDeactivated(false);
+    setAccountDeactivatedState(false);
+    setActiveTab('games');
+    a11y.announceOnly(
+      locale === 'ar'
+        ? 'مرحباً بعودتك! تم إعادة تفعيل حسابك.'
+        : locale === 'es'
+          ? '¡Bienvenido de nuevo! Tu cuenta está activa.'
+          : locale === 'pl'
+            ? 'Witamy z powrotem! Twoje konto jest aktywne.'
+            : 'Welcome back! Your account has been reactivated.'
+    );
+  }, [a11y, locale]);
+
+  const handleConfirmDeleteAccount = useCallback(
+    async (reason: DeletionReasonId, customReason?: string) => {
+      const res = await fetch('/api/player/delete', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          playerId: mp.playerId,
+          reason,
+          customReason,
+        }),
+      });
+      if (!res.ok) {
+        throw new Error('Failed to delete account');
+      }
+      voice.leaveVoice();
+      voice.resetVoice();
+      clearStoredProfile();
+      try {
+        localStorage.removeItem(STATS_KEY);
+        localStorage.removeItem(DM_READ_KEY);
+      } catch {
+        // ignore storage errors
+      }
+      mp.resetAccount();
+      setStats({ wins: 0, losses: 0, draws: 0 });
+      setDmLastRead({});
+      setSelectedDmPeer(null);
+      setOffline(null);
+      setOfflineMatch(null);
+      setTableOptionsOpen(false);
+      setVoiceSheetOpen(false);
+      setLeaveDialogOpen(false);
+      setDeleteFlowOpen(false);
+      clearSubPages();
+      setAccountDeactivatedState(false);
+      setPlayerName('');
+      setPlayerProfile(null);
+      setActiveTab('games');
+      a11y.announceOnly(
+        locale === 'ar'
+          ? 'تم حذف حسابك نهائياً.'
+          : locale === 'es'
+            ? 'Tu cuenta ha sido eliminada permanentemente.'
+            : locale === 'pl'
+              ? 'Twoje konto zostało trwale usunięte.'
+              : 'Your account has been permanently deleted.'
+      );
+    },
+    [mp, voice, clearSubPages, a11y, locale]
+  );
+
   // Describe the active table for "Read Table" voice reader and AI Host context
   const describeActiveTable = useCallback((): string => {
     const room = mp.room;
@@ -2056,7 +2215,10 @@ export default function App() {
   const inOnlineRoom = Boolean(mp.room);
   const inOfflineMatch = !inOnlineRoom && Boolean(offline);
   const inActiveTable = inOnlineRoom || inOfflineMatch;
-  const inGameViewport = inActiveTable && !activeSubPage && activeTab !== 'community';
+  const isSocialOverlayOverTable =
+    activeTab === 'community' || activeTab === 'messages' || activeTab === 'profile';
+  const inGameViewport = inActiveTable && !activeSubPage && !isSocialOverlayOverTable;
+  const showBottomNav = !inActiveTable && !activeSubPage;
   const activeTableGameName =
     inOnlineRoom && mp.room
       ? GAME_CATALOG[mp.room.gameType].name
@@ -2137,7 +2299,11 @@ export default function App() {
         popSubPage();
         return;
       }
-      if (activeTabRef.current === 'community') {
+      if (
+        activeTabRef.current === 'community' ||
+        activeTabRef.current === 'messages' ||
+        activeTabRef.current === 'profile'
+      ) {
         setActiveTab('games');
         return;
       }
@@ -2164,6 +2330,11 @@ export default function App() {
   const canInviteToRoom = Boolean(mp.room && !isSpectator);
   const specUi = SPECTATOR_UI[locale];
 
+  const unreadDmCount = mp.directMessages.reduce((count, m) => {
+    if (m.fromId === mp.playerId) return count;
+    return m.timestamp > (dmLastRead[m.fromId] || 0) ? count + 1 : count;
+  }, 0);
+
   if (!playerProfile) {
     return (
       <OnboardingGate
@@ -2179,6 +2350,84 @@ export default function App() {
     );
   }
 
+  if (accountDeactivated) {
+    const deactCopy =
+      locale === 'ar'
+        ? {
+            title: 'الحساب معطّل مؤقتاً',
+            desc: 'ملفك وإحصاءاتك وأصدقاؤك محفوظون بأمان. يمكنك إعادة التفعيل في أي وقت.',
+            reactivate: 'إعادة تفعيل الحساب',
+            deleteInstead: 'حذف الحساب نهائياً',
+          }
+        : locale === 'es'
+          ? {
+              title: 'Cuenta desactivada temporalmente',
+              desc: 'Tu perfil, estadísticas y amigos siguen a salvo. Reactiva tu cuenta cuando quieras.',
+              reactivate: 'Reactivar cuenta',
+              deleteInstead: 'Eliminar cuenta permanentemente',
+            }
+          : locale === 'pl'
+            ? {
+                title: 'Konto tymczasowo dezaktywowane',
+                desc: 'Twój profil, statystyki i znajomi są bezpieczni. Możesz wrócić w dowolnej chwili.',
+                reactivate: 'Aktywuj ponownie',
+                deleteInstead: 'Usuń konto na stałe',
+              }
+            : {
+                title: 'Account Temporarily Deactivated',
+                desc: 'Your profile, stats, and friends are safely paused. You can reactivate anytime.',
+                reactivate: 'Reactivate Account',
+                deleteInstead: 'Permanently Delete Account',
+              };
+    return (
+      <div className="min-h-dvh flex items-center justify-center bg-[#0E1116] text-[#F1F5F9] px-4 py-10">
+        <div className="w-full max-w-md rounded-3xl bg-[#141921] border border-[#262F3B] p-6 sm:p-8 text-center space-y-5 shadow-2xl">
+          <img src="/icon.svg" alt="" className="w-12 h-12 rounded-2xl mx-auto" aria-hidden="true" />
+          <div className="space-y-2">
+            <h1 className="font-display text-2xl font-extrabold text-[#F8FAFC]">
+              {deactCopy.title}
+            </h1>
+            <p className="text-sm text-[#94A3B8] leading-relaxed">{deactCopy.desc}</p>
+          </div>
+          <div className="space-y-2.5 pt-2">
+            <button
+              type="button"
+              onClick={handleReactivateAccount}
+              className="w-full min-h-[48px] rounded-xl bg-[#E5A93B] text-[#11151B] font-bold text-sm hover:bg-[#EEB651]"
+            >
+              {deactCopy.reactivate}
+            </button>
+            <button
+              type="button"
+              onClick={() => setDeleteFlowOpen(true)}
+              className="w-full min-h-[44px] rounded-xl bg-[#2A1C1F] border border-[#E05252]/40 text-[#FCA5A5] font-semibold text-xs hover:bg-[#3A2226]"
+            >
+              {deactCopy.deleteInstead}
+            </button>
+          </div>
+        </div>
+        <DeleteAccountFlow
+          open={deleteFlowOpen}
+          onClose={() => setDeleteFlowOpen(false)}
+          onDeactivateTemporarily={() => setDeleteFlowOpen(false)}
+          onOpenSettings={() => {
+            handleReactivateAccount();
+            pushSubPage({ name: 'settings' });
+          }}
+          onOpenVoiceStudio={() => {
+            handleReactivateAccount();
+            pushSubPage({ name: 'voice-studio' });
+          }}
+          onOpenCommunity={() => {
+            handleReactivateAccount();
+            setActiveTab('community');
+          }}
+          onConfirmDelete={handleConfirmDeleteAccount}
+        />
+      </div>
+    );
+  }
+
   const renderSubPage = () => {
     if (!activeSubPage) return null;
     if (activeSubPage.name === 'create-table') {
@@ -2186,6 +2435,7 @@ export default function App() {
         <CreateTableModal
           open
           isServerOnline={mp.connectionState === 'online'}
+          initialGame={activeSubPage.initialGame}
           onClose={popSubPage}
           onCreate={(gt, maxP, opts) => {
             mp.createPrivateRoom(gt, maxP, opts);
@@ -2364,8 +2614,42 @@ export default function App() {
           }}
           onSendLobbyMessage={mp.sendLobbyChat}
           onSendDirectMessage={mp.sendDirectMessage}
+          onMessageUser={handleMessageUser}
           onClearNotice={mp.clearSocialNotice}
           onBackToGames={() => setActiveTab('games')}
+        />
+      ) : activeTab === 'messages' ? (
+        <MessagesView
+          playerId={mp.playerId}
+          friends={mp.friends}
+          onlineUsers={mp.onlineUsers}
+          incomingRequests={mp.incomingRequests}
+          outgoingRequests={mp.outgoingRequests}
+          directMessages={mp.directMessages}
+          lastReadByPeer={dmLastRead}
+          selectedPeerId={selectedDmPeer?.id ?? null}
+          selectedPeerName={selectedDmPeer?.name ?? null}
+          socialNotice={mp.socialNotice}
+          onSelectPeer={(peerId, peerName) =>
+            setSelectedDmPeer(peerId ? { id: peerId, name: peerName || 'Player' } : null)
+          }
+          onMarkThreadRead={handleMarkThreadRead}
+          onSendDirectMessage={mp.sendDirectMessage}
+          onRespondRequest={mp.respondFriendRequest}
+          onClearNotice={mp.clearSocialNotice}
+          onOpenCommunity={() => setActiveTab('community')}
+        />
+      ) : activeTab === 'profile' ? (
+        <ProfileView
+          playerId={mp.playerId}
+          profile={playerProfile}
+          playerName={playerName}
+          stats={stats}
+          onSaveProfile={handleSaveProfile}
+          onOpenSettings={() => pushSubPage({ name: 'settings' })}
+          onOpenVoiceStudio={() => pushSubPage({ name: 'voice-studio' })}
+          onDeactivateAccount={handleDeactivateAccount}
+          onOpenDeleteAccount={() => setDeleteFlowOpen(true)}
         />
       ) : (
         <>
@@ -2390,24 +2674,7 @@ export default function App() {
             </span>
           </button>
 
-          {/* Primary Navigation Links */}
-          <nav aria-label="Main navigation" className="flex items-center gap-3 sm:gap-6 text-xs sm:text-sm font-semibold">
-            <button
-              type="button"
-              onClick={() => setActiveTab('games')}
-              aria-current="page"
-              className="whitespace-nowrap shrink-0 py-1 border-b-2 transition-colors border-[#E5A93B] text-[#F8FAFC]"
-            >
-              {t.navGames}
-            </button>
-            <button
-              type="button"
-              onClick={() => setActiveTab('community')}
-              className="whitespace-nowrap shrink-0 py-1 border-b-2 transition-colors border-transparent text-[#94A3B8] hover:text-[#F1F5F9]"
-            >
-              {t.navCommunity}{pendingReqCount > 0 ? ` (${pendingReqCount})` : ''}
-            </button>
-          </nav>
+          {/* Right Utility Controls (4-tab navigation lives in BottomNav) */}
 
           {/* Right Utility Controls */}
           <div className="flex items-center gap-1 shrink-0">
@@ -3454,6 +3721,7 @@ export default function App() {
           }}
           onOpenCreateTable={() => pushSubPage({ name: 'create-table' })}
           onOpenJoinTable={() => pushSubPage({ name: 'join-table' })}
+          onSelectGame={(gameType) => pushSubPage({ name: 'create-table', initialGame: gameType })}
           onOpenCommunity={() => setActiveTab('community')}
           onOpenInstall={() => pushSubPage({ name: 'install' })}
           onClearError={mp.clearError}
@@ -3464,11 +3732,27 @@ export default function App() {
       )}
 
       {!isOnline && (
-        <div role="status" className="fixed bottom-4 start-4 end-4 sm:end-auto z-40 rounded-xl bg-[#E5A93B] text-[#11151B] px-4 py-2.5 text-xs font-semibold shadow-lg">
+        <div
+          role="status"
+          className={`fixed start-4 end-4 sm:end-auto z-40 rounded-xl bg-[#E5A93B] text-[#11151B] px-4 py-2.5 text-xs font-semibold shadow-lg ${
+            showBottomNav ? 'bottom-20' : 'bottom-4'
+          }`}
+        >
           {t.offlineBanner}
         </div>
       )}
       </div>
+
+      {showBottomNav && (
+        <BottomNav
+          activeTab={
+            (activeTab === 'games' ? 'home' : activeTab) as MainTab
+          }
+          onSelectTab={(tab) => setActiveTab(tab === 'home' ? 'games' : tab)}
+          unreadMessagesCount={unreadDmCount}
+          pendingRequestsCount={pendingReqCount}
+        />
+      )}
 
       <LeaveTableDialog
         open={leaveDialogOpen && inActiveTable}
@@ -3478,6 +3762,16 @@ export default function App() {
         onConfirm={handleConfirmLeaveTable}
         onCancel={handleCancelLeaveTable}
         onAnnounce={a11y.announceOnly}
+      />
+
+      <DeleteAccountFlow
+        open={deleteFlowOpen}
+        onClose={() => setDeleteFlowOpen(false)}
+        onDeactivateTemporarily={handleDeactivateAccount}
+        onOpenSettings={() => pushSubPage({ name: 'settings' })}
+        onOpenVoiceStudio={() => pushSubPage({ name: 'voice-studio' })}
+        onOpenCommunity={() => setActiveTab('community')}
+        onConfirmDelete={handleConfirmDeleteAccount}
       />
     </div>
   );

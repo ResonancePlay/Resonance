@@ -40,6 +40,7 @@ interface CommunityViewProps {
   onSpectateRoom?: (roomCode: string) => void;
   onSendLobbyMessage: (text: string) => void;
   onSendDirectMessage: (toId: string, text: string) => void;
+  onMessageUser?: (userId: string, userName: string) => void;
   onClearNotice: () => void;
   onBackToGames: () => void;
 }
@@ -63,6 +64,7 @@ export const CommunityView: React.FC<CommunityViewProps> = ({
   onSpectateRoom,
   onSendLobbyMessage,
   onSendDirectMessage,
+  onMessageUser,
   onClearNotice,
   onBackToGames,
 }) => {
@@ -86,18 +88,54 @@ export const CommunityView: React.FC<CommunityViewProps> = ({
   const [chatTarget, setChatTarget] = useState<'lobby' | string>('lobby');
   const [draft, setDraft] = useState('');
   const [search, setSearch] = useState('');
+  const [nowMs, setNowMs] = useState(() => Date.now());
   const msgEndRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    const timer = window.setInterval(() => setNowMs(Date.now()), 60_000);
+    return () => window.clearInterval(timer);
+  }, []);
 
   const friendIds = useMemo(() => new Set(friends.map((f) => f.id)), [friends]);
   const outgoingIds = useMemo(() => new Set(outgoingRequests.map((r) => r.toId)), [outgoingRequests]);
   const incomingIds = useMemo(() => new Set(incomingRequests.map((r) => r.fromId)), [incomingRequests]);
 
-  const filteredOnline = useMemo(() => {
+  const RECENT_WINDOW_MS = 24 * 60 * 60 * 1000;
+  const isUserOnline = (u: OnlineUser) => u.online !== false && u.status !== 'recent';
+
+  const { onlineList, recentList, totalOnlineCount, totalRecentCount } = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return onlineUsers
+    const allOnline: OnlineUser[] = [];
+    const allRecent: OnlineUser[] = [];
+
+    for (const u of onlineUsers) {
+      if (isUserOnline(u)) {
+        allOnline.push(u);
+      } else {
+        // Enforce 24h sliding window client-side too as time passes
+        if (u.lastActiveAt && nowMs - u.lastActiveAt > RECENT_WINDOW_MS) continue;
+        allRecent.push(u);
+      }
+    }
+
+    const filteredOnline = allOnline
       .filter((u) => !q || u.name.toLowerCase().includes(q))
-      .sort((a, b) => Number(a.id === playerId) - Number(b.id === playerId) || a.name.localeCompare(b.name));
-  }, [onlineUsers, search, playerId]);
+      .sort(
+        (a, b) =>
+          Number(a.id === playerId) - Number(b.id === playerId) || a.name.localeCompare(b.name)
+      );
+
+    const filteredRecent = allRecent
+      .filter((u) => !q || u.name.toLowerCase().includes(q))
+      .sort((a, b) => (b.lastActiveAt || 0) - (a.lastActiveAt || 0) || a.name.localeCompare(b.name));
+
+    return {
+      onlineList: filteredOnline,
+      recentList: filteredRecent,
+      totalOnlineCount: allOnline.length,
+      totalRecentCount: allRecent.length,
+    };
+  }, [onlineUsers, search, playerId, nowMs]);
 
   const activeFriend = chatTarget !== 'lobby'
     ? friends.find((f) => f.id === chatTarget) || null
@@ -128,21 +166,36 @@ export const CommunityView: React.FC<CommunityViewProps> = ({
     setDraft('');
   };
 
+  const formatLastActive = (lastActiveAt?: number) => {
+    if (!lastActiveAt || !Number.isFinite(lastActiveAt)) return t.activeRecently;
+    const diffMs = Math.max(0, nowMs - lastActiveAt);
+    const diffMins = Math.floor(diffMs / 60_000);
+    if (diffMins < 1) return t.activeJustNow;
+    if (diffMins < 60) return t.activeMinutesAgo(diffMins);
+    const diffHours = Math.floor(diffMins / 60);
+    if (diffHours < 24) return t.activeHoursAgo(diffHours);
+    return t.activeRecently;
+  };
+
   const describeStatus = (u: OnlineUser) => {
+    if (!isUserOnline(u)) {
+      return formatLastActive(u.lastActiveAt);
+    }
     if (u.status === 'spectating' && u.gameType) {
-      return spectatingStatus(GAME_CATALOG[u.gameType].name);
+      return `${t.onlineNow} · ${spectatingStatus(GAME_CATALOG[u.gameType].name)}`;
     }
     if (u.status === 'playing' && u.gameType) {
-      return t.statusPlaying(GAME_CATALOG[u.gameType].name, Boolean(u.inVoice));
+      return `${t.onlineNow} · ${t.statusPlaying(GAME_CATALOG[u.gameType].name, Boolean(u.inVoice))}`;
     }
     if (u.status === 'waiting' && u.gameType) {
-      return t.statusWaiting(GAME_CATALOG[u.gameType].name);
+      return `${t.onlineNow} · ${t.statusWaiting(GAME_CATALOG[u.gameType].name)}`;
     }
-    return t.statusInLobby;
+    return `${t.onlineNow} · ${t.statusInLobby}`;
   };
 
   const eyebrowParts = [
-    t.onlineLabel(onlineUsers.length),
+    t.onlineLabel(totalOnlineCount),
+    ...(totalRecentCount > 0 ? [t.recentLabel(totalRecentCount)] : []),
     t.friendsCount(friends.length),
     ...(incomingRequests.length > 0 ? [t.pendingRequestsCount(incomingRequests.length)] : []),
   ];
@@ -186,7 +239,7 @@ export const CommunityView: React.FC<CommunityViewProps> = ({
         </div>
       )}
 
-      <div className="mt-6 grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+      <div className="mt-6 pb-24 grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
         {/* Left Column: Friend Requests + Online Players + Friends List */}
         <div className="lg:col-span-6 space-y-5">
           {/* Incoming Friend Requests */}
@@ -235,15 +288,15 @@ export const CommunityView: React.FC<CommunityViewProps> = ({
             </section>
           )}
 
-          {/* Live Online Users Directory */}
+          {/* Online & Recently Active (24h) Players Directory */}
           <section
             aria-labelledby="online-players-heading"
             className="rounded-2xl bg-[#161B22] border border-[#262F3B] p-4 sm:p-5"
           >
             <div className="flex items-center justify-between gap-3 mb-3">
               <h2 id="online-players-heading" className="text-base font-bold text-[#F8FAFC] font-display flex items-center gap-2">
-                <Users className="w-4 h-4 text-[#2DC4B6]" />
-                {t.onlinePlayersTitle(onlineUsers.length)}
+                <Users className="w-4 h-4 text-[#2DC4B6]" aria-hidden="true" />
+                {t.onlinePlayersTitle(totalOnlineCount + totalRecentCount)}
               </h2>
             </div>
 
@@ -256,91 +309,218 @@ export const CommunityView: React.FC<CommunityViewProps> = ({
               className="w-full min-h-[44px] rounded-xl bg-[#11151B] border border-[#262F3B] px-3.5 text-sm text-[#F1F5F9] placeholder-[#64748B] focus:outline-none focus:ring-2 focus:ring-[#E5A93B]/60 mb-3"
             />
 
-            <div className="space-y-2 max-h-72 overflow-y-auto pe-1">
-              {filteredOnline.length === 0 ? (
+            <div className="space-y-4 max-h-96 overflow-y-auto pe-1">
+              {onlineList.length === 0 && recentList.length === 0 ? (
                 <p className="text-xs text-[#94A3B8] py-6 text-center">
                   {t.noMatchingPlayers}
                 </p>
               ) : (
-                filteredOnline.map((u) => {
-                  const isSelf = u.id === playerId;
-                  const isFriend = friendIds.has(u.id);
-                  const isOutgoing = outgoingIds.has(u.id);
-                  const isIncoming = incomingIds.has(u.id);
+                <>
+                  {onlineList.length > 0 && (
+                    <div role="group" aria-labelledby="community-online-group-heading" className="space-y-2">
+                      <h3
+                        id="community-online-group-heading"
+                        className="text-xs font-bold uppercase tracking-wider text-[#2DC4B6] px-1"
+                      >
+                        {t.onlineSectionTitle(onlineList.length)}
+                      </h3>
+                      <div role="list" aria-labelledby="community-online-group-heading" className="space-y-2">
+                      {onlineList.map((u) => {
+                        const isSelf = u.id === playerId;
+                        const isFriend = friendIds.has(u.id);
+                        const isOutgoing = outgoingIds.has(u.id);
+                        const isIncoming = incomingIds.has(u.id);
+                        const statusLabel = describeStatus(u);
 
-                  return (
-                    <div
-                      key={u.id}
-                      className="rounded-xl bg-[#11151B] border border-[#222B36] px-3.5 py-2.5 flex items-center justify-between gap-3"
-                    >
-                      <div className="min-w-0">
-                        <div className="text-sm font-semibold text-[#F1F5F9] truncate">
-                          {u.name}
-                          {isSelf ? t.youTag : ''}
-                        </div>
-                        <div className="text-xs text-[#94A3B8] truncate">
-                          {describeStatus(u)}
-                        </div>
+                        return (
+                          <div
+                            key={u.id}
+                            role="listitem"
+                            className="rounded-xl bg-[#11151B] border border-[#222B36] px-3.5 py-2.5 flex items-center justify-between gap-3"
+                          >
+                            <div className="flex items-center gap-2.5 min-w-0">
+                              <span
+                                aria-hidden="true"
+                                className={`w-2.5 h-2.5 rounded-full shrink-0 ${
+                                  u.status === 'playing'
+                                    ? 'bg-[#E5A93B]'
+                                    : u.status === 'waiting'
+                                      ? 'bg-[#60A5FA]'
+                                      : u.status === 'spectating'
+                                        ? 'bg-[#A78BFA]'
+                                        : 'bg-[#2DC4B6]'
+                                }`}
+                              />
+                              <div className="min-w-0">
+                                <div className="text-sm font-semibold text-[#F1F5F9] truncate">
+                                  {u.name}
+                                  {isSelf ? t.youTag : ''}
+                                </div>
+                                <div className="text-xs text-[#94A3B8] truncate">
+                                  {statusLabel}
+                                </div>
+                              </div>
+                            </div>
+
+                            {!isSelf && (
+                              <div className="flex items-center gap-1.5 shrink-0 flex-wrap justify-end">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    if (onMessageUser) onMessageUser(u.id, u.name);
+                                    else setChatTarget(u.id);
+                                  }}
+                                  aria-label={`${t.message}: ${u.name}`}
+                                  className="min-h-[38px] px-3 rounded-lg bg-[#262F3B] text-xs font-semibold text-[#F1F5F9] hover:bg-[#334155] flex items-center gap-1"
+                                >
+                                  <MessageSquare className="w-3.5 h-3.5" aria-hidden="true" />
+                                  <span>{t.message}</span>
+                                </button>
+                                {onSpectateRoom && u.roomCode && u.roomCode !== activeRoomCode && u.status !== 'lobby' && (
+                                  <button
+                                    type="button"
+                                    onClick={() => onSpectateRoom(u.roomCode!)}
+                                    aria-label={`${watchLabel}: ${u.name}`}
+                                    className="min-h-[38px] px-3 rounded-lg bg-[#2DC4B6] text-[#081214] text-xs font-bold hover:bg-[#36D1C2] flex items-center gap-1 whitespace-nowrap"
+                                  >
+                                    <Eye className="w-3.5 h-3.5" aria-hidden="true" />
+                                    {watchLabel}
+                                  </button>
+                                )}
+                                {canInviteToRoom && (
+                                  <button
+                                    type="button"
+                                    onClick={() => onInviteFriend(u.id)}
+                                    aria-label={`${t.invite}: ${u.name}`}
+                                    className="min-h-[38px] px-3 rounded-lg bg-[#E5A93B] text-[#11151B] text-xs font-bold hover:bg-[#EEB651]"
+                                  >
+                                    {t.invite}
+                                  </button>
+                                )}
+                                {isFriend ? null : isIncoming ? (
+                                  <button
+                                    type="button"
+                                    onClick={() => onRespondRequest(u.id, true)}
+                                    aria-label={`${t.accept}: ${u.name}`}
+                                    className="min-h-[38px] px-3 rounded-lg bg-[#2DC4B6] text-[#081214] text-xs font-bold"
+                                  >
+                                    {t.accept}
+                                  </button>
+                                ) : isOutgoing ? (
+                                  <span className="text-xs text-[#94A3B8] px-2">{t.requestSent}</span>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    onClick={() => onSendFriendRequest(u.id)}
+                                    aria-label={`${t.addFriend}: ${u.name}`}
+                                    className="min-h-[38px] px-3 rounded-lg bg-[#1C2430] border border-[#E5A93B]/50 text-[#F4C462] text-xs font-bold hover:bg-[#242F3F] flex items-center gap-1"
+                                  >
+                                    <UserPlus className="w-3.5 h-3.5" aria-hidden="true" />
+                                    <span>{t.addFriend}</span>
+                                  </button>
+                                )}
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
                       </div>
-
-                      {!isSelf && (
-                        <div className="flex items-center gap-1.5 shrink-0">
-                          {isFriend ? (
-                            <>
-                              <button
-                                type="button"
-                                onClick={() => setChatTarget(u.id)}
-                                className="min-h-[38px] px-3 rounded-lg bg-[#262F3B] text-xs font-semibold text-[#F1F5F9] hover:bg-[#334155] flex items-center gap-1"
-                              >
-                                <MessageSquare className="w-3.5 h-3.5" />
-                                {t.chat}
-                              </button>
-                              {onSpectateRoom && u.roomCode && u.roomCode !== activeRoomCode && u.status !== 'lobby' && (
-                                <button
-                                  type="button"
-                                  onClick={() => onSpectateRoom(u.roomCode!)}
-                                  className="min-h-[38px] px-3 rounded-lg bg-[#2DC4B6] text-[#081214] text-xs font-bold hover:bg-[#36D1C2] flex items-center gap-1 whitespace-nowrap"
-                                >
-                                  <Eye className="w-3.5 h-3.5" aria-hidden="true" />
-                                  {watchLabel}
-                                </button>
-                              )}
-                              {canInviteToRoom && (
-                                <button
-                                  type="button"
-                                  onClick={() => onInviteFriend(u.id)}
-                                  className="min-h-[38px] px-3 rounded-lg bg-[#E5A93B] text-[#11151B] text-xs font-bold hover:bg-[#EEB651]"
-                                >
-                                  {t.invite}
-                                </button>
-                              )}
-                            </>
-                          ) : isIncoming ? (
-                            <button
-                              type="button"
-                              onClick={() => onRespondRequest(u.id, true)}
-                              className="min-h-[38px] px-3 rounded-lg bg-[#2DC4B6] text-[#081214] text-xs font-bold"
-                            >
-                              {t.accept}
-                            </button>
-                          ) : isOutgoing ? (
-                            <span className="text-xs text-[#94A3B8] px-2">{t.requestSent}</span>
-                          ) : (
-                            <button
-                              type="button"
-                              onClick={() => onSendFriendRequest(u.id)}
-                              aria-label={`${t.addFriend}: ${u.name}`}
-                              className="min-h-[38px] px-3 rounded-lg bg-[#E5A93B] text-[#11151B] text-xs font-bold hover:bg-[#EEB651] flex items-center gap-1"
-                            >
-                              <UserPlus className="w-3.5 h-3.5" />
-                              {t.addFriend}
-                            </button>
-                          )}
-                        </div>
-                      )}
                     </div>
-                  );
-                })
+                  )}
+
+                  {recentList.length > 0 && (
+                    <div role="group" aria-labelledby="community-recent-group-heading" className="space-y-2">
+                      <h3
+                        id="community-recent-group-heading"
+                        className="text-xs font-bold uppercase tracking-wider text-[#94A3B8] px-1 pt-1"
+                      >
+                        {t.recentSectionTitle(recentList.length)}
+                      </h3>
+                      <div role="list" aria-labelledby="community-recent-group-heading" className="space-y-2">
+                      {recentList.map((u) => {
+                        const isSelf = u.id === playerId;
+                        const isFriend = friendIds.has(u.id);
+                        const isOutgoing = outgoingIds.has(u.id);
+                        const isIncoming = incomingIds.has(u.id);
+                        const statusLabel = formatLastActive(u.lastActiveAt);
+
+                        return (
+                          <div
+                            key={u.id}
+                            role="listitem"
+                            className="rounded-xl bg-[#11151B]/80 border border-[#222B36] px-3.5 py-2.5 flex items-center justify-between gap-3"
+                          >
+                            <div className="flex items-center gap-2.5 min-w-0">
+                              <span
+                                aria-hidden="true"
+                                className="w-2.5 h-2.5 rounded-full shrink-0 bg-[#64748B]"
+                              />
+                              <div className="min-w-0">
+                                <div className="text-sm font-semibold text-[#E2E8F0] truncate">
+                                  {u.name}
+                                  {isSelf ? t.youTag : ''}
+                                </div>
+                                <div className="text-xs text-[#94A3B8] truncate">
+                                  {statusLabel}
+                                </div>
+                              </div>
+                            </div>
+
+                            {!isSelf && (
+                              <div className="flex items-center gap-1.5 shrink-0 flex-wrap justify-end">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    if (onMessageUser) onMessageUser(u.id, u.name);
+                                    else setChatTarget(u.id);
+                                  }}
+                                  aria-label={`${t.message}: ${u.name}`}
+                                  className="min-h-[38px] px-3 rounded-lg bg-[#262F3B] text-xs font-semibold text-[#F1F5F9] hover:bg-[#334155] flex items-center gap-1"
+                                >
+                                  <MessageSquare className="w-3.5 h-3.5" aria-hidden="true" />
+                                  <span>{t.message}</span>
+                                </button>
+                                {canInviteToRoom && (
+                                  <button
+                                    type="button"
+                                    onClick={() => onInviteFriend(u.id)}
+                                    aria-label={`${t.invite}: ${u.name}`}
+                                    className="min-h-[38px] px-3 rounded-lg bg-[#E5A93B] text-[#11151B] text-xs font-bold hover:bg-[#EEB651]"
+                                  >
+                                    {t.invite}
+                                  </button>
+                                )}
+                                {isFriend ? null : isIncoming ? (
+                                  <button
+                                    type="button"
+                                    onClick={() => onRespondRequest(u.id, true)}
+                                    aria-label={`${t.accept}: ${u.name}`}
+                                    className="min-h-[38px] px-3 rounded-lg bg-[#2DC4B6] text-[#081214] text-xs font-bold"
+                                  >
+                                    {t.accept}
+                                  </button>
+                                ) : isOutgoing ? (
+                                  <span className="text-xs text-[#94A3B8] px-2">{t.requestSent}</span>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    onClick={() => onSendFriendRequest(u.id)}
+                                    aria-label={`${t.addFriend}: ${u.name}`}
+                                    className="min-h-[38px] px-3 rounded-lg bg-[#1C2430] border border-[#E5A93B]/50 text-[#F4C462] text-xs font-bold hover:bg-[#242F3F] flex items-center gap-1"
+                                  >
+                                    <UserPlus className="w-3.5 h-3.5" aria-hidden="true" />
+                                    <span>{t.addFriend}</span>
+                                  </button>
+                                )}
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
+                      </div>
+                    </div>
+                  )}
+                </>
               )}
             </div>
           </section>
@@ -370,13 +550,15 @@ export const CommunityView: React.FC<CommunityViewProps> = ({
                       <div className="text-xs text-[#94A3B8]">
                         {f.online
                           ? f.status === 'spectating' && f.gameType
-                            ? spectatingStatus(GAME_CATALOG[f.gameType].name)
+                            ? `${t.onlineNow} · ${spectatingStatus(GAME_CATALOG[f.gameType].name)}`
                             : f.status === 'playing' && f.gameType
-                              ? t.statusPlaying(GAME_CATALOG[f.gameType].name, false)
+                              ? `${t.onlineNow} · ${t.statusPlaying(GAME_CATALOG[f.gameType].name, false)}`
                               : f.status === 'waiting' && f.gameType
-                                ? t.statusWaiting(GAME_CATALOG[f.gameType].name)
+                                ? `${t.onlineNow} · ${t.statusWaiting(GAME_CATALOG[f.gameType].name)}`
                                 : t.onlineNow
-                          : t.offlineLabel}
+                          : f.lastActiveAt && nowMs - f.lastActiveAt <= RECENT_WINDOW_MS
+                            ? formatLastActive(f.lastActiveAt)
+                            : t.offlineLabel}
                       </div>
                     </div>
                     <div className="flex items-center gap-1.5 shrink-0">
@@ -384,6 +566,7 @@ export const CommunityView: React.FC<CommunityViewProps> = ({
                         <button
                           type="button"
                           onClick={() => onSpectateRoom(f.roomCode!)}
+                          aria-label={`${watchLabel}: ${f.name}`}
                           className="min-h-[38px] px-3 rounded-lg bg-[#2DC4B6] text-[#081214] text-xs font-bold hover:bg-[#36D1C2] flex items-center gap-1 whitespace-nowrap"
                         >
                           <Eye className="w-3.5 h-3.5" aria-hidden="true" />
@@ -392,15 +575,20 @@ export const CommunityView: React.FC<CommunityViewProps> = ({
                       )}
                       <button
                         type="button"
-                        onClick={() => setChatTarget(f.id)}
+                        onClick={() => {
+                          if (onMessageUser) onMessageUser(f.id, f.name);
+                          else setChatTarget(f.id);
+                        }}
+                        aria-label={`${t.message}: ${f.name}`}
                         className="min-h-[38px] px-3 rounded-lg bg-[#262F3B] text-xs font-semibold text-[#F1F5F9] hover:bg-[#334155]"
                       >
                         {t.message}
                       </button>
-                      {canInviteToRoom && f.online && (
+                      {canInviteToRoom && (f.online || (f.lastActiveAt && nowMs - f.lastActiveAt <= RECENT_WINDOW_MS)) && (
                         <button
                           type="button"
                           onClick={() => onInviteFriend(f.id)}
+                          aria-label={`${t.invite}: ${f.name}`}
                           className="min-h-[38px] px-3 rounded-lg bg-[#E5A93B] text-[#11151B] text-xs font-bold"
                         >
                           {t.invite}

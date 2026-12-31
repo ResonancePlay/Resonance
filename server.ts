@@ -125,11 +125,22 @@ import {
 } from './server/translationService.ts';
 import { chooseBotMove } from './src/utils/bot.ts';
 import {
+  deletePlayerRegistration,
   flushPendingRegistrationEmails,
+  getRecentRegisteredPlayers,
   isEmailDeliveryConfigured,
+  isNicknameTaken,
   isRateLimited,
   registerPlayerAndNotify,
 } from './server/registrationService.ts';
+import {
+  createAndSendOtpChallenge,
+  getAuthProviderConfig,
+  normalizePhoneForOtp,
+  verifyGoogleIdToken,
+  verifyOtpChallenge,
+  verifyVerificationToken,
+} from './server/authService.ts';
 import {
   askVoiceAssistant,
   formatGeminiError,
@@ -258,13 +269,125 @@ function personalizeDirectMessage(msg: DirectMessage, locale: AppLocale): Direct
 }
 
 // Real-time social graph (in-memory for active server session + synced with client localStorage)
+const RECENT_ACTIVITY_WINDOW_MS = 24 * 60 * 60 * 1000;
+const ACTIVITY_DIR = path.resolve(__dirname, 'data');
+const ACTIVITY_FILE = path.resolve(ACTIVITY_DIR, 'recent_activity.json');
+const MAX_TRACKED_ACTIVITY_ENTRIES = 1000;
+
+interface PlayerActivityRecord {
+  name: string;
+  lastActiveAt: number;
+}
+
 const playerLastKnownName = new Map<string, string>();
+const playerLastActive = new Map<string, PlayerActivityRecord>();
+let activityPersistTimer: NodeJS.Timeout | null = null;
+
 const friendships = new Map<string, Set<string>>(); // playerId -> Set<friendId>
 const pendingRequests = new Map<string, FriendRequestItem>(); // `${fromId}->${toId}` -> req
 const lobbyMessages: LobbyMessage[] = [];
 const seenLobbyMsgIds = new Set<string>();
 const directMessages: DirectMessage[] = [];
 const seenDmIds = new Set<string>();
+
+function pruneExpiredActivity(now = Date.now()): boolean {
+  let removed = false;
+  for (const [id, rec] of playerLastActive.entries()) {
+    if (!Number.isFinite(rec.lastActiveAt) || now - rec.lastActiveAt > RECENT_ACTIVITY_WINDOW_MS) {
+      playerLastActive.delete(id);
+      removed = true;
+    }
+  }
+  if (playerLastActive.size > MAX_TRACKED_ACTIVITY_ENTRIES) {
+    const sorted = Array.from(playerLastActive.entries()).sort(
+      (a, b) => b[1].lastActiveAt - a[1].lastActiveAt
+    );
+    playerLastActive.clear();
+    for (const [id, rec] of sorted.slice(0, MAX_TRACKED_ACTIVITY_ENTRIES)) {
+      playerLastActive.set(id, rec);
+    }
+    removed = true;
+  }
+  return removed;
+}
+
+function writeActivityFile(): void {
+  try {
+    pruneExpiredActivity();
+    fs.mkdirSync(ACTIVITY_DIR, { recursive: true });
+    const serialized: Record<string, PlayerActivityRecord> = {};
+    for (const [id, rec] of playerLastActive.entries()) {
+      serialized[id] = rec;
+    }
+    fs.writeFileSync(ACTIVITY_FILE, JSON.stringify(serialized), 'utf8');
+  } catch {
+    // Non-fatal: keep running with in-memory tracking
+  }
+}
+
+function schedulePersistActivity(immediate = false): void {
+  if (immediate) {
+    if (activityPersistTimer) {
+      clearTimeout(activityPersistTimer);
+      activityPersistTimer = null;
+    }
+    writeActivityFile();
+    return;
+  }
+  if (activityPersistTimer) return;
+  activityPersistTimer = setTimeout(() => {
+    activityPersistTimer = null;
+    writeActivityFile();
+  }, 5000);
+}
+
+function loadRecentActivity(): void {
+  const now = Date.now();
+  try {
+    if (fs.existsSync(ACTIVITY_FILE)) {
+      const raw = JSON.parse(fs.readFileSync(ACTIVITY_FILE, 'utf8'));
+      if (raw && typeof raw === 'object') {
+        for (const [id, rec] of Object.entries(raw)) {
+          if (!id || typeof rec !== 'object' || !rec) continue;
+          const entry = rec as Partial<PlayerActivityRecord>;
+          const ts = Number(entry.lastActiveAt);
+          if (!Number.isFinite(ts) || now - ts > RECENT_ACTIVITY_WINDOW_MS) continue;
+          const name = typeof entry.name === 'string' && entry.name.trim() ? entry.name.trim().slice(0, 24) : 'Player';
+          playerLastActive.set(id, { name, lastActiveAt: ts });
+          playerLastKnownName.set(id, name);
+        }
+      }
+    }
+  } catch {
+    // Ignore malformed file
+  }
+  try {
+    const recentRegs = getRecentRegisteredPlayers(RECENT_ACTIVITY_WINDOW_MS);
+    for (const reg of recentRegs) {
+      const existing = playerLastActive.get(reg.playerId);
+      if (!existing || reg.lastActiveAt > existing.lastActiveAt) {
+        playerLastActive.set(reg.playerId, { name: reg.nickname, lastActiveAt: reg.lastActiveAt });
+      }
+      if (!playerLastKnownName.has(reg.playerId)) {
+        playerLastKnownName.set(reg.playerId, reg.nickname);
+      }
+    }
+  } catch {
+    // Ignore registration hydration errors
+  }
+  pruneExpiredActivity(now);
+}
+
+function recordPlayerActivity(playerId: string, name: string, timestamp = Date.now(), persistNow = false): void {
+  const id = String(playerId || '').trim();
+  if (!id) return;
+  const cleanName = sanitizeName(name);
+  playerLastKnownName.set(id, cleanName);
+  playerLastActive.set(id, { name: cleanName, lastActiveAt: timestamp });
+  schedulePersistActivity(persistNow);
+}
+
+loadRecentActivity();
 
 function addFriendEdge(a: string, b: string): void {
   if (!a || !b || a === b) return;
@@ -311,26 +434,52 @@ function getClientActivity(c: ConnectedClient): {
 }
 
 function buildOnlineUsers(): OnlineUser[] {
-  const list: OnlineUser[] = [];
+  const now = Date.now();
+  pruneExpiredActivity(now);
+  const onlineList: OnlineUser[] = [];
+  const connectedIds = new Set<string>();
+
   for (const c of clientsByPlayerId.values()) {
     if (c.ws.readyState !== WebSocket.OPEN) continue;
+    connectedIds.add(c.playerId);
     const act = getClientActivity(c);
-    list.push({
+    onlineList.push({
       id: c.playerId,
       name: c.name,
       status: act.status,
+      online: true,
+      lastActiveAt: now,
       gameType: act.gameType,
       roomCode: act.isPrivate ? undefined : act.roomCode,
       inVoice: act.inVoice,
     });
   }
-  return list;
+
+  onlineList.sort((a, b) => a.name.localeCompare(b.name));
+
+  const recentList: OnlineUser[] = [];
+  for (const [id, rec] of playerLastActive.entries()) {
+    if (connectedIds.has(id)) continue;
+    if (now - rec.lastActiveAt > RECENT_ACTIVITY_WINDOW_MS) continue;
+    recentList.push({
+      id,
+      name: rec.name || playerLastKnownName.get(id) || 'Player',
+      status: 'recent',
+      online: false,
+      lastActiveAt: rec.lastActiveAt,
+    });
+  }
+
+  recentList.sort((a, b) => (b.lastActiveAt || 0) - (a.lastActiveAt || 0));
+
+  return [...onlineList, ...recentList];
 }
 
 function sendSocialState(playerId: string): void {
   const client = clientsByPlayerId.get(playerId);
   if (!client || client.ws.readyState !== WebSocket.OPEN) return;
 
+  const now = Date.now();
   const friendIds = friendships.get(playerId) || new Set<string>();
   const friends: FriendSummary[] = [];
   for (const fid of friendIds) {
@@ -342,19 +491,30 @@ function sendSocialState(playerId: string): void {
         name: fc.name,
         online: true,
         status: act.status,
+        lastActiveAt: now,
         gameType: act.gameType,
         roomCode: act.roomCode,
       });
     } else {
+      const recent = playerLastActive.get(fid);
+      const recentTs = recent && now - recent.lastActiveAt <= RECENT_ACTIVITY_WINDOW_MS
+        ? recent.lastActiveAt
+        : undefined;
       friends.push({
         id: fid,
-        name: playerLastKnownName.get(fid) || 'Player',
+        name: playerLastKnownName.get(fid) || recent?.name || 'Player',
         online: false,
         status: 'offline',
+        lastActiveAt: recentTs,
       });
     }
   }
-  friends.sort((a, b) => Number(b.online) - Number(a.online) || a.name.localeCompare(b.name));
+  friends.sort(
+    (a, b) =>
+      Number(b.online) - Number(a.online) ||
+      (b.lastActiveAt || 0) - (a.lastActiveAt || 0) ||
+      a.name.localeCompare(b.name)
+  );
 
   const incomingRequests: FriendRequestItem[] = [];
   const outgoingRequests: FriendRequestItem[] = [];
@@ -1517,7 +1677,7 @@ function handleClientEvent(client: ConnectedClient, event: ClientEvent): void {
       client.playerId = nextId;
       client.name = sanitizeName(event.name);
       if (event.locale) client.locale = sanitizeLocale(event.locale);
-      playerLastKnownName.set(nextId, client.name);
+      recordPlayerActivity(nextId, client.name, Date.now(), false);
       clientsByPlayerId.set(nextId, client);
 
       send(client.ws, {
@@ -1634,6 +1794,7 @@ function handleClientEvent(client: ConnectedClient, event: ClientEvent): void {
         event.tableName,
         event.matchConfig
       );
+      recordPlayerActivity(client.playerId, client.name);
       broadcastRoomState(room);
       broadcastTables();
       return;
@@ -1817,12 +1978,36 @@ function handleClientEvent(client: ConnectedClient, event: ClientEvent): void {
       if (!client.roomCode) return;
       const room = rooms.get(client.roomCode);
       if (!room) return;
-      const target = clientsByPlayerId.get(event.targetId);
+      const targetId = String(event.targetId || '').trim();
+      if (!targetId || targetId === client.playerId) return;
+      const target = clientsByPlayerId.get(targetId);
+      const isSpectate = room.status !== 'waiting' || room.seats.length >= room.maxPlayers;
       if (!target || target.ws.readyState !== WebSocket.OPEN) {
-        send(client.ws, { type: 'social:notice', message: 'That friend is currently offline.' });
+        const targetName =
+          playerLastKnownName.get(targetId) || playerLastActive.get(targetId)?.name || 'Player';
+        const gameName = GAME_CATALOG[room.gameType]?.name || room.gameType;
+        const inviteText = `Invited you to join ${gameName} at table ${room.code}.`;
+        const dm: DirectMessage = {
+          id: `dm-inv-${client.playerId}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          fromId: client.playerId,
+          fromName: client.name,
+          toId: targetId,
+          text: inviteText,
+          sourceLocale: 'en',
+          timestamp: Date.now(),
+        };
+        directMessages.push(dm);
+        if (directMessages.length > 300) directMessages.shift();
+        send(client.ws, {
+          type: 'dm:message',
+          message: personalizeDirectMessage(dm, client.locale || 'en'),
+        });
+        send(client.ws, {
+          type: 'social:notice',
+          message: `Sent a table invite to ${targetName} via Messages (currently offline).`,
+        });
         return;
       }
-      const isSpectate = room.status !== 'waiting' || room.seats.length >= room.maxPlayers;
       send(target.ws, {
         type: 'room:invite-received',
         invite: {
@@ -1880,6 +2065,7 @@ function handleClientEvent(client: ConnectedClient, event: ClientEvent): void {
       }
 
       if (applyGameAction(room, seatIndex, event.action)) {
+        recordPlayerActivity(client.playerId, client.name);
         broadcastRoomState(room);
         scheduleBotTurnIfNeeded(room);
       }
@@ -1920,6 +2106,7 @@ function handleClientEvent(client: ConnectedClient, event: ClientEvent): void {
       const msgId = String(event.id || `${client.playerId}-${Date.now()}`).slice(0, 80);
       if (room.seenMessageIds.has(msgId)) return;
       room.seenMessageIds.add(msgId);
+      recordPlayerActivity(client.playerId, client.name);
 
       const sourceLocale = event.locale ? sanitizeLocale(event.locale) : client.locale || 'en';
       const fastTranslations = lookupFastTranslations(text, 'chat');
@@ -2041,6 +2228,7 @@ function handleClientEvent(client: ConnectedClient, event: ClientEvent): void {
       const msgId = String(event.id || `${client.playerId}-${Date.now()}`).slice(0, 80);
       if (seenLobbyMsgIds.has(msgId)) return;
       seenLobbyMsgIds.add(msgId);
+      recordPlayerActivity(client.playerId, client.name);
       const sourceLocale = event.locale ? sanitizeLocale(event.locale) : client.locale || 'en';
       const fastTranslations = lookupFastTranslations(text, 'chat');
       const message: LobbyMessage = {
@@ -2152,6 +2340,7 @@ function handleClientEvent(client: ConnectedClient, event: ClientEvent): void {
       const msgId = String(event.id || `dm-${client.playerId}-${Date.now()}`).slice(0, 80);
       if (seenDmIds.has(msgId)) return;
       seenDmIds.add(msgId);
+      recordPlayerActivity(client.playerId, client.name);
       const sourceLocale = event.locale ? sanitizeLocale(event.locale) : client.locale || 'en';
       const fastTranslations = lookupFastTranslations(text, 'chat');
       const message: DirectMessage = {
@@ -2328,6 +2517,86 @@ async function startServer(): Promise<void> {
     });
   });
 
+  app.get('/api/auth/config', (_req, res) => {
+    res.json(getAuthProviderConfig());
+  });
+
+  app.get('/api/player/check-nickname', (req, res) => {
+    const rawName = String(req.query?.name || '').trim();
+    const excludeId = String(req.query?.playerId || '').trim();
+    if (rawName.length < 2) {
+      res.json({ available: false, reason: 'too_short' });
+      return;
+    }
+    res.json({ available: !isNicknameTaken(rawName, excludeId) });
+  });
+
+  app.post('/api/auth/otp/send', async (req, res) => {
+    try {
+      const forwarded = req.headers['x-forwarded-for'];
+      const clientIp = Array.isArray(forwarded)
+        ? forwarded[0]
+        : typeof forwarded === 'string'
+          ? forwarded.split(',')[0].trim()
+          : req.socket?.remoteAddress || 'unknown';
+      if (isRateLimited(clientIp)) {
+        res.status(429).json({ error: 'Too many requests. Please wait a few minutes and try again.' });
+        return;
+      }
+      const result = await createAndSendOtpChallenge(String(req.body?.phone || ''));
+      res.json(result);
+    } catch (err) {
+      const explicitStatus = (err as { statusCode?: number })?.statusCode;
+      res.status(explicitStatus || 500).json({
+        error: err instanceof Error ? err.message : 'Could not send verification code.',
+      });
+    }
+  });
+
+  app.post('/api/auth/otp/verify', (req, res) => {
+    try {
+      const forwarded = req.headers['x-forwarded-for'];
+      const clientIp = Array.isArray(forwarded)
+        ? forwarded[0]
+        : typeof forwarded === 'string'
+          ? forwarded.split(',')[0].trim()
+          : req.socket?.remoteAddress || 'unknown';
+      if (isRateLimited(clientIp)) {
+        res.status(429).json({ error: 'Too many requests. Please wait a few minutes and try again.' });
+        return;
+      }
+      const result = verifyOtpChallenge(req.body?.challengeId, req.body?.code);
+      res.json(result);
+    } catch (err) {
+      const explicitStatus = (err as { statusCode?: number })?.statusCode;
+      res.status(explicitStatus || 400).json({
+        error: err instanceof Error ? err.message : 'Invalid verification code.',
+      });
+    }
+  });
+
+  app.post('/api/auth/sso/google', async (req, res) => {
+    try {
+      const forwarded = req.headers['x-forwarded-for'];
+      const clientIp = Array.isArray(forwarded)
+        ? forwarded[0]
+        : typeof forwarded === 'string'
+          ? forwarded.split(',')[0].trim()
+          : req.socket?.remoteAddress || 'unknown';
+      if (isRateLimited(clientIp)) {
+        res.status(429).json({ error: 'Too many requests. Please wait a few minutes and try again.' });
+        return;
+      }
+      const result = await verifyGoogleIdToken(req.body?.idToken);
+      res.json(result);
+    } catch (err) {
+      const explicitStatus = (err as { statusCode?: number })?.statusCode;
+      res.status(explicitStatus || 401).json({
+        error: err instanceof Error ? err.message : 'Google sign-in failed.',
+      });
+    }
+  });
+
   app.post('/api/player/register', async (req, res) => {
     try {
       const forwarded = req.headers['x-forwarded-for'];
@@ -2340,11 +2609,41 @@ async function startServer(): Promise<void> {
         res.status(429).json({ error: 'Too many requests. Please wait a few minutes and try again.' });
         return;
       }
+
+      const tokenPayload = verifyVerificationToken(req.body?.verificationToken);
+      const requestedPhone = String(req.body?.phone || '').trim();
+      const normalizedRequestedPhone = normalizePhoneForOtp(requestedPhone);
+      const authConfig = getAuthProviderConfig();
+
+      const phoneVerified = Boolean(
+        tokenPayload &&
+          tokenPayload.method === 'phone' &&
+          tokenPayload.phone &&
+          normalizedRequestedPhone &&
+          tokenPayload.phone === normalizedRequestedPhone
+      );
+
+      const authMethod: 'phone' | 'google' | 'apple' =
+        tokenPayload?.method === 'google' || tokenPayload?.method === 'apple'
+          ? tokenPayload.method
+          : 'phone';
+
+      // Enforce verified OTP/SSO proof whenever a verification provider is configured
+      if ((authConfig.smsConfigured || authConfig.previewOtpEnabled) && !phoneVerified && !tokenPayload) {
+        res.status(401).json({ error: 'Please verify your phone number with the SMS code first.' });
+        return;
+      }
+
       const result = await registerPlayerAndNotify({
         nickname: req.body?.nickname,
         countryCode: req.body?.countryCode,
         countryName: req.body?.countryName,
-        phone: req.body?.phone,
+        phone: requestedPhone,
+        gender: req.body?.gender,
+        ageConfirmed13Plus: req.body?.ageConfirmed13Plus,
+        authMethod,
+        phoneVerified,
+        email: tokenPayload?.email,
         playerId: req.body?.playerId,
         locale: req.body?.locale,
       });
@@ -2356,6 +2655,82 @@ async function startServer(): Promise<void> {
         return;
       }
       res.status(500).json({ error: 'Could not save player details right now.' });
+    }
+  });
+
+  app.post('/api/player/delete', (req, res) => {
+    try {
+      const forwarded = req.headers['x-forwarded-for'];
+      const clientIp = Array.isArray(forwarded)
+        ? forwarded[0]
+        : typeof forwarded === 'string'
+          ? forwarded.split(',')[0].trim()
+          : req.socket?.remoteAddress || 'unknown';
+      if (isRateLimited(clientIp)) {
+        res.status(429).json({ error: 'Too many requests. Please wait a few minutes and try again.' });
+        return;
+      }
+      const playerId = String(req.body?.playerId || '').trim();
+      if (!playerId || playerId.length < 3 || playerId.length > 80) {
+        res.status(400).json({ error: 'Invalid playerId.' });
+        return;
+      }
+
+      // Remove registration records on disk and recent activity entry
+      deletePlayerRegistration(playerId);
+      playerLastActive.delete(playerId);
+      playerLastKnownName.delete(playerId);
+      schedulePersistActivity(true);
+
+      // Remove friendships (both sides) and notify affected friends
+      const affectedIds = new Set<string>();
+      const friendSet = friendships.get(playerId);
+      if (friendSet) {
+        for (const fid of friendSet) {
+          friendships.get(fid)?.delete(playerId);
+          affectedIds.add(fid);
+        }
+        friendships.delete(playerId);
+      }
+
+      // Remove pending friend requests involving this player
+      for (const [key, reqItem] of pendingRequests.entries()) {
+        if (reqItem.fromId === playerId || reqItem.toId === playerId) {
+          pendingRequests.delete(key);
+          if (reqItem.fromId !== playerId) affectedIds.add(reqItem.fromId);
+          if (reqItem.toId !== playerId) affectedIds.add(reqItem.toId);
+        }
+      }
+
+      // Remove direct messages involving this player
+      for (let i = directMessages.length - 1; i >= 0; i--) {
+        const dm = directMessages[i];
+        if (dm.fromId === playerId || dm.toId === playerId) {
+          const other = dm.fromId === playerId ? dm.toId : dm.fromId;
+          affectedIds.add(other);
+          directMessages.splice(i, 1);
+        }
+      }
+
+      // Disconnect active socket / remove from rooms if currently connected
+      const activeClient = clientsByPlayerId.get(playerId);
+      if (activeClient) {
+        clientsByPlayerId.delete(playerId);
+        try {
+          activeClient.ws.close(1000, 'Account deleted');
+        } catch {
+          // ignore close errors
+        }
+      }
+
+      for (const id of affectedIds) {
+        sendSocialState(id);
+      }
+      broadcastPresence();
+
+      res.json({ ok: true, deleted: true });
+    } catch {
+      res.status(500).json({ error: 'Could not delete account right now.' });
     }
   });
 
@@ -2465,6 +2840,7 @@ async function startServer(): Promise<void> {
             }
           }
         }
+        recordPlayerActivity(client.playerId, client.name, Date.now(), true);
         broadcastPresence();
       }
     });
@@ -2489,7 +2865,17 @@ async function startServer(): Promise<void> {
     }
   }, 30_000);
 
-  wss.on('close', () => clearInterval(heartbeat));
+  const activityPruneTimer = setInterval(() => {
+    if (pruneExpiredActivity()) {
+      schedulePersistActivity(true);
+      broadcastPresence();
+    }
+  }, 5 * 60 * 1000);
+
+  wss.on('close', () => {
+    clearInterval(heartbeat);
+    clearInterval(activityPruneTimer);
+  });
 
   if (isProduction) {
     const distPath = path.resolve(__dirname, 'dist');

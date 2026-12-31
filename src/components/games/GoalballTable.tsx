@@ -409,7 +409,12 @@ export const GoalballTable: React.FC<GoalballTableProps> = ({
       case 'serve': {
         goalballAudio.resetRallyTracking();
         goalballAudio.setCrowdMood('quiet');
-        goalballAudio.playServeWhistle(ev.pan ?? 0);
+        const speed = ev.speedMultiplier ?? view.speedMultiplier;
+        const incomingLane = view.ballTargetLane;
+        goalballAudio.playServeWhistle(LANE_STEREO_PAN[incomingLane]);
+        if (ev.seat !== yourSeat) {
+          goalballAudio.playIncomingThrowCue(incomingLane, speed);
+        }
         break;
       }
       case 'defend-lane': {
@@ -449,13 +454,13 @@ export const GoalballTable: React.FC<GoalballTableProps> = ({
       }
       case 'throw': {
         const forYou = ev.seat === yourSeat;
-        const targetViewerLane = ev.lane ?? 0;
         const speed = ev.speedMultiplier ?? view.speedMultiplier;
         if (forYou) {
+          const targetViewerLane = ev.lane ?? 0;
           goalballAudio.playThrowReleaseCue(targetViewerLane, speed);
         } else {
-          // Incoming opponent throw: play target lane signature softly with opponent perspective
-          goalballAudio.playServeWhistle(ev.pan ?? 0);
+          // Incoming opponent throw: use receiver-perspective ballTargetLane so Left/Right stereo is never mirrored!
+          goalballAudio.playIncomingThrowCue(view.ballTargetLane, speed);
         }
         break;
       }
@@ -541,6 +546,7 @@ export const GoalballTable: React.FC<GoalballTableProps> = ({
     oppName,
     oppScore,
     oppSeat,
+    view.ballTargetLane,
     view.lastEvent,
     view.speedMultiplier,
     view.yourLane,
@@ -768,7 +774,7 @@ export const GoalballTable: React.FC<GoalballTableProps> = ({
   return (
     <section
       aria-label={c.title}
-      className="relative h-full min-h-0 flex flex-col rounded-3xl bg-[#0A0F18] border border-[#1E293B] overflow-hidden shadow-[0_20px_50px_rgba(0,0,0,0.55)]"
+      className="relative h-full min-h-0 flex flex-col rounded-2xl bg-[#040914] border border-[#1E293B] overflow-hidden shadow-[0_20px_50px_rgba(0,0,0,0.55)]"
     >
       {/* Screen-reader live regions (silent during fast play except concise state shifts) */}
       <div role="status" aria-live="polite" className="sr-only">
@@ -778,7 +784,7 @@ export const GoalballTable: React.FC<GoalballTableProps> = ({
         {urgentMsg}
       </div>
 
-      {/* STADIUM GESTURE SURFACE */}
+      {/* FULL-SCREEN ELONGATED STADIUM GESTURE SURFACE */}
       <div
         ref={courtRef}
         role="application"
@@ -787,12 +793,7 @@ export const GoalballTable: React.FC<GoalballTableProps> = ({
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUpOrCancel}
         onPointerCancel={handlePointerUpOrCancel}
-        className="relative flex-1 min-h-0 w-full bg-[#060C16] select-none touch-none overflow-hidden"
-        style={{
-          backgroundImage: 'url(/src/assets/images/goalball_arena_clean_1798455230320.jpg)',
-          backgroundSize: 'cover',
-          backgroundPosition: 'center',
-        }}
+        className="relative flex-1 min-h-0 w-full bg-[#040914] select-none touch-none overflow-hidden"
       >
         <GoalballCourtCanvas
           view={view}
@@ -800,29 +801,35 @@ export const GoalballTable: React.FC<GoalballTableProps> = ({
           lastPulseSignalRef={lastPulseSignalRef}
         />
 
-        {/* Minimal tactile 3-lane stance indicator strip (subtle, non-obstructive) */}
+        {/* Minimal tactile 3-lane stance indicator strip aligned with court corridors */}
         {view.phase === 'playing' && !view.youHavePossession && (
           <div
             aria-hidden="true"
-            className="pointer-events-none absolute inset-x-0 bottom-0 h-14 grid grid-cols-3"
+            className="pointer-events-none absolute inset-x-0 bottom-0 h-11 grid grid-cols-3"
           >
             {([-1, 0, 1] as GoalballLane[]).map((lane) => {
               const active = view.yourDefending && view.yourLane === lane;
               const isLast = view.yourLane === lane;
+              const activeClass =
+                lane === -1
+                  ? 'bg-[#38BDF8]/22 border-[#7DD3FC]'
+                  : lane === 1
+                    ? 'bg-[#FBBF24]/22 border-[#FDE68A]'
+                    : 'bg-[#E2E8F0]/18 border-[#F8FAFC]';
               return (
                 <div
                   key={lane}
-                  className={`flex items-end justify-center pb-2 border-t transition-colors ${
+                  className={`flex items-end justify-center pb-1.5 border-t transition-colors ${
                     active
-                      ? 'bg-[#38BDF8]/22 border-[#7DD3FC]'
+                      ? activeClass
                       : isLast
-                        ? 'bg-[#0C121D]/20 border-[#38BDF8]/35'
+                        ? 'bg-[#0C121D]/18 border-white/25'
                         : 'border-white/10'
-                  } ${lane === 0 ? 'border-x border-x-white/10' : ''}`}
+                  } ${lane === 0 ? 'border-x border-x-white/15' : ''}`}
                 >
                   <span
                     className={`text-[10px] font-bold tracking-wider uppercase ${
-                      active ? 'text-[#E0F2FE]' : 'text-white/50'
+                      active ? 'text-[#F8FAFC]' : 'text-white/55'
                     }`}
                   >
                     {lane === -1 ? c.left : lane === 0 ? c.center : c.right}
@@ -964,7 +971,7 @@ export const GoalballTable: React.FC<GoalballTableProps> = ({
       </div>
 
       {/* Compact Off-Court Controls: Score + Match Controls + Defend/Throw Buttons */}
-      <div className="shrink-0 p-2.5 space-y-2 border-t border-[#1C2636] bg-[#0C121D]">
+      <div className="shrink-0 px-2.5 py-2 space-y-1.5 border-t border-[#1C2636] bg-[#0C121D]">
         <div className="flex items-center justify-between gap-2 text-xs">
           <div className="flex items-center gap-2 tabular-nums font-bold text-[#F8FAFC] shrink-0">
             <span className="text-[#7DD3FC]">

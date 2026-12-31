@@ -2,12 +2,13 @@ import React, { useEffect, useRef } from 'react';
 import {
   DoorOpen,
   Download,
+  Gamepad2,
   Plus,
   Users,
 } from 'lucide-react';
 import type { ConnectionState } from '../hooks/useMultiplayer';
 import { useLanguage } from '../i18n/LanguageContext';
-import type { GameType, TableSummary } from '../shared/protocol';
+import { GAME_CATALOG, type GameType, type TableSummary } from '../shared/protocol';
 
 export interface LocalStats {
   wins: number;
@@ -32,6 +33,7 @@ interface LobbyViewProps {
   onJoinQueue: (gameType: GameType) => void;
   onOpenCreateTable: () => void;
   onOpenJoinTable: () => void;
+  onSelectGame?: (gameType: GameType) => void;
   onOpenCommunity: () => void;
   onOpenInstall: () => void;
   onClearError: () => void;
@@ -51,6 +53,7 @@ export const LobbyView: React.FC<LobbyViewProps> = ({
   isInstalled,
   onOpenCreateTable,
   onOpenJoinTable,
+  onSelectGame,
   onOpenCommunity,
   onOpenInstall,
   onClearError,
@@ -124,8 +127,26 @@ export const LobbyView: React.FC<LobbyViewProps> = ({
                   : 'Browse tables created by other players.',
             };
 
+  const browseTitle =
+    locale === 'ar'
+      ? 'تصفح الألعاب'
+      : locale === 'pl'
+        ? 'Przeglądaj gry'
+        : locale === 'es'
+          ? 'Explorar juegos'
+          : 'Browse Games';
+  const playersWord =
+    locale === 'ar'
+      ? 'لاعبين'
+      : locale === 'pl'
+        ? 'graczy'
+        : locale === 'es'
+          ? 'jug.'
+          : 'players';
+  const gameList = Object.values(GAME_CATALOG);
+
   return (
-    <main className="w-full max-w-4xl mx-auto px-4 sm:px-6 py-8 sm:py-12 pb-20 space-y-6">
+    <main className="w-full max-w-4xl mx-auto px-4 sm:px-6 py-6 sm:py-10 pb-24 space-y-6">
       {/* Clean Resonance Hero — no games listed on homepage */}
       <section className="rounded-3xl bg-gradient-to-br from-[#1A2029] via-[#151A22] to-[#11151C] border border-[#262F3B] p-6 sm:p-8 shadow-xl">
         <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
@@ -236,6 +257,41 @@ export const LobbyView: React.FC<LobbyViewProps> = ({
           </div>
         </button>
       </div>
+
+      {/* Browse & Select Games */}
+      <section aria-labelledby="browse-games-heading" className="space-y-3">
+        <div className="flex items-center justify-between gap-2">
+          <h2
+            id="browse-games-heading"
+            className="font-display text-lg font-extrabold text-[#F8FAFC] flex items-center gap-2"
+          >
+            <Gamepad2 className="w-5 h-5 text-[#E5A93B]" aria-hidden="true" />
+            <span>{browseTitle}</span>
+          </h2>
+        </div>
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+          {gameList.map((game) => (
+            <button
+              key={game.id}
+              type="button"
+              onClick={() => {
+                if (onSelectGame) onSelectGame(game.id);
+                else onOpenCreateTable();
+              }}
+              className="rounded-2xl bg-[#161B22] border border-[#262F3B] hover:border-[#E5A93B]/65 p-3.5 text-start flex flex-col justify-between gap-2 transition-all active:scale-[0.99] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E5A93B]"
+            >
+              <div className="text-sm font-bold text-[#F8FAFC] leading-tight">
+                {game.name}
+              </div>
+              <div className="text-[11px] font-medium text-[#94A3B8] tabular-nums">
+                {game.minPlayers === game.maxPlayers
+                  ? `${game.minPlayers} ${playersWord}`
+                  : `${game.minPlayers}–${game.maxPlayers} ${playersWord}`}
+              </div>
+            </button>
+          ))}
+        </div>
+      </section>
 
       {/* Compact Nickname & Stats Card */}
       <section className="rounded-2xl bg-[#161B22] border border-[#262F3B] p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-5">

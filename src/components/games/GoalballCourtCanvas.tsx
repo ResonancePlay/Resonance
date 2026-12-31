@@ -82,37 +82,270 @@ export const GoalballCourtCanvas: React.FC<GoalballCourtCanvasProps> = ({
     let screenFlashColor = '#38BDF8';
     let ballSpin = 0;
     let lastHandledEventId = -1;
-    let smoothPlayerX = viewRef.current.yourLane * 0.62;
+    let smoothPlayerX = viewRef.current.yourLane * 0.72;
     let smoothPlayerY =
-      viewRef.current.yourDepth === 0 ? 0.05 : viewRef.current.yourDepth === 1 ? 0.13 : 0.21;
-    let smoothOppX = viewRef.current.opponentLane * 0.62;
+      viewRef.current.yourDepth === 0 ? 0.04 : viewRef.current.yourDepth === 1 ? 0.095 : 0.15;
+    let smoothOppX = viewRef.current.opponentLane * 0.72;
     let smoothOppY =
       viewRef.current.opponentDepth === 0
-        ? 0.94
+        ? 0.96
         : viewRef.current.opponentDepth === 1
-          ? 0.85
-          : 0.76;
+          ? 0.905
+          : 0.85;
+    let renderBallX = viewRef.current.ballX;
+    let renderBallY = viewRef.current.ballY;
+    let ballHopPhase = 0;
     let oppDiveTimer = 0;
     let prevTime = performance.now();
     let rafId = 0;
 
-    // Perspective projection tuned exactly to `goalball_arena_clean_1798455230320.jpg`:
-    // near white goal line sits around y = 0.848*H (player stands cleanly inside blue court),
-    // far brushed-aluminum goal base sits at y = 0.462*H spanning ~0.415..0.585*W.
+    // Full-screen elongated perspective court filling the entire playable viewport:
+    // maximizes vertical travel distance and wide lane separation across Left / Center / Right.
     const project = (cx: number, cy: number, W: number, H: number) => {
-      const clampedY = Math.max(-0.02, Math.min(1.04, cy));
-      const perspT = Math.pow(Math.max(0, clampedY), 0.74);
-      const nearY = H * 0.822;
-      const farY = H * 0.482;
+      const clampedY = Math.max(-0.04, Math.min(1.06, cy));
+      const perspT = Math.pow(Math.max(0, clampedY), 0.82);
+      const nearY = H * 0.91;
+      const farY = H * 0.09;
       const sy = nearY + (farY - nearY) * perspT;
-      // Full white sideline span on court photo is ~0.19..0.81 near, ~0.39..0.61 far
-      const nearHalfW = W * 0.34;
-      const farHalfW = W * 0.095;
+      const aspectRatio = W / Math.max(1, H);
+      // Use generous horizontal width on both mobile portrait and wide desktop viewports
+      const nearHalfW = Math.min(W * 0.47, aspectRatio > 1.2 ? W * 0.44 : W * 0.47);
+      const farHalfW = Math.min(W * 0.30, aspectRatio > 1.2 ? W * 0.25 : W * 0.30);
       const halfW = nearHalfW + (farHalfW - nearHalfW) * perspT;
       const sx = W * 0.5 + cx * halfW;
-      // Broadcast-friendly scale floor ensures far athlete & ball remain crisp & visible
-      const scale = 1 - perspT * 0.48;
+      const scale = 1 - perspT * 0.44;
       return { sx, sy, scale, halfW };
+    };
+
+    const drawElongatedCourt = (
+      W: number,
+      H: number,
+      activeLane: -1 | 0 | 1 | null,
+      yourLane: -1 | 0 | 1,
+      yourDefending: boolean
+    ) => {
+      // 1) Deep indoor stadium surround gradient
+      const bgGrad = ctx.createLinearGradient(0, 0, 0, H);
+      bgGrad.addColorStop(0, '#040914');
+      bgGrad.addColorStop(0.18, '#081224');
+      bgGrad.addColorStop(0.55, '#071122');
+      bgGrad.addColorStop(1, '#040914');
+      ctx.fillStyle = bgGrad;
+      ctx.fillRect(0, 0, W, H);
+
+      // Soft overhead arena light bloom
+      const lightBloom = ctx.createRadialGradient(W * 0.5, H * 0.36, 12, W * 0.5, H * 0.48, Math.max(W, H) * 0.65);
+      lightBloom.addColorStop(0, 'rgba(56, 189, 248, 0.14)');
+      lightBloom.addColorStop(0.55, 'rgba(14, 116, 144, 0.05)');
+      lightBloom.addColorStop(1, 'rgba(0, 0, 0, 0)');
+      ctx.fillStyle = lightBloom;
+      ctx.fillRect(0, 0, W, H);
+
+      const bl = project(-1, 0, W, H);
+      const br = project(1, 0, W, H);
+      const tl = project(-1, 1, W, H);
+      const tr = project(1, 1, W, H);
+
+      // Outer wooden safety apron border
+      const apronPad = 0.09;
+      const abl = project(-1 - apronPad, -0.025, W, H);
+      const abr = project(1 + apronPad, -0.025, W, H);
+      const atl = project(-1 - apronPad, 1.025, W, H);
+      const atr = project(1 + apronPad, 1.025, W, H);
+      ctx.fillStyle = '#0F1B33';
+      ctx.beginPath();
+      ctx.moveTo(abl.sx, abl.sy);
+      ctx.lineTo(abr.sx, abr.sy);
+      ctx.lineTo(atr.sx, atr.sy);
+      ctx.lineTo(atl.sx, atl.sy);
+      ctx.closePath();
+      ctx.fill();
+
+      // 2) Main elongated matte royal-blue Goalball court surface
+      const courtGrad = ctx.createLinearGradient(0, tl.sy, 0, bl.sy);
+      courtGrad.addColorStop(0, '#0C3B7A');
+      courtGrad.addColorStop(0.35, '#0F4C97');
+      courtGrad.addColorStop(0.7, '#0D4285');
+      courtGrad.addColorStop(1, '#092F62');
+      ctx.fillStyle = courtGrad;
+      ctx.beginPath();
+      ctx.moveTo(bl.sx, bl.sy);
+      ctx.lineTo(br.sx, br.sy);
+      ctx.lineTo(tr.sx, tr.sy);
+      ctx.lineTo(tl.sx, tl.sy);
+      ctx.closePath();
+      ctx.fill();
+
+      // 3) Subtle 3-lane corridor floor bands (Left / Center / Right) for instant spatial reading
+      const laneBounds: Array<{ lane: -1 | 0 | 1; x0: number; x1: number; tint: string; activeTint: string }> = [
+        {
+          lane: -1,
+          x0: -1,
+          x1: -0.36,
+          tint: 'rgba(56, 189, 248, 0.055)',
+          activeTint: 'rgba(56, 189, 248, 0.20)',
+        },
+        {
+          lane: 0,
+          x0: -0.36,
+          x1: 0.36,
+          tint: 'rgba(248, 250, 252, 0.04)',
+          activeTint: 'rgba(248, 250, 252, 0.16)',
+        },
+        {
+          lane: 1,
+          x0: 0.36,
+          x1: 1,
+          tint: 'rgba(251, 191, 36, 0.055)',
+          activeTint: 'rgba(251, 191, 36, 0.20)',
+        },
+      ];
+      for (const lb of laneBounds) {
+        const p00 = project(lb.x0, 0, W, H);
+        const p10 = project(lb.x1, 0, W, H);
+        const p11 = project(lb.x1, 1, W, H);
+        const p01 = project(lb.x0, 1, W, H);
+        const isActive = activeLane === lb.lane;
+        ctx.fillStyle = isActive ? lb.activeTint : lb.tint;
+        ctx.beginPath();
+        ctx.moveTo(p00.sx, p00.sy);
+        ctx.lineTo(p10.sx, p10.sy);
+        ctx.lineTo(p11.sx, p11.sy);
+        ctx.lineTo(p01.sx, p01.sy);
+        ctx.closePath();
+        ctx.fill();
+
+        // Highlight player's defended lane pad inside near crease
+        if (yourDefending && yourLane === lb.lane) {
+          const d00 = project(lb.x0, 0, W, H);
+          const d10 = project(lb.x1, 0, W, H);
+          const d11 = project(lb.x1, 0.22, W, H);
+          const d01 = project(lb.x0, 0.22, W, H);
+          ctx.fillStyle = 'rgba(56, 189, 248, 0.24)';
+          ctx.beginPath();
+          ctx.moveTo(d00.sx, d00.sy);
+          ctx.lineTo(d10.sx, d10.sy);
+          ctx.lineTo(d11.sx, d11.sy);
+          ctx.lineTo(d01.sx, d01.sy);
+          ctx.closePath();
+          ctx.fill();
+        }
+      }
+
+      // 4) Crisp dashed lane corridor dividers at x = -0.36 and x = +0.36
+      ctx.save();
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.28)';
+      ctx.lineWidth = 1.5;
+      ctx.setLineDash([7, 9]);
+      for (const divX of [-0.36, 0.36]) {
+        const dNear = project(divX, 0, W, H);
+        const dFar = project(divX, 1, W, H);
+        ctx.beginPath();
+        ctx.moveTo(dNear.sx, dNear.sy);
+        ctx.lineTo(dFar.sx, dFar.sy);
+        ctx.stroke();
+      }
+      ctx.restore();
+
+      // Subtle tactile lane center-line ticks inside both goal areas
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.35)';
+      ctx.lineWidth = 2;
+      for (const cx of [-0.72, 0, 0.72]) {
+        const n0 = project(cx, 0.015, W, H);
+        const n1 = project(cx, 0.075, W, H);
+        ctx.beginPath();
+        ctx.moveTo(n0.sx, n0.sy);
+        ctx.lineTo(n1.sx, n1.sy);
+        ctx.stroke();
+
+        const f0 = project(cx, 0.925, W, H);
+        const f1 = project(cx, 0.985, W, H);
+        ctx.beginPath();
+        ctx.moveTo(f0.sx, f0.sy);
+        ctx.lineTo(f1.sx, f1.sy);
+        ctx.stroke();
+      }
+
+      // 5) Authentic Paralympic horizontal zone markings
+      const drawCourtLine = (cy: number, width: number, alpha = 0.85) => {
+        const l = project(-1, cy, W, H);
+        const r = project(1, cy, W, H);
+        ctx.strokeStyle = `rgba(255, 255, 255, ${alpha})`;
+        ctx.lineWidth = width;
+        ctx.beginPath();
+        ctx.moveTo(l.sx, l.sy);
+        ctx.lineTo(r.sx, r.sy);
+        ctx.stroke();
+      };
+      drawCourtLine(0, 3.2, 0.95); // Near goal line
+      drawCourtLine(0.16, 2.0, 0.72); // Near team orientation line
+      drawCourtLine(0.33, 1.8, 0.65); // Near high-ball line
+      drawCourtLine(0.5, 2.4, 0.88); // Center line
+      drawCourtLine(0.67, 1.6, 0.6); // Far high-ball line
+      drawCourtLine(0.84, 1.6, 0.68); // Far team orientation line
+      drawCourtLine(1, 2.8, 0.95); // Far goal line
+
+      // Center court circle marker
+      const cc = project(0, 0.5, W, H);
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.32)';
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.ellipse(cc.sx, cc.sy, cc.halfW * 0.22, 18 * cc.scale, 0, 0, Math.PI * 2);
+      ctx.stroke();
+
+      // 6) Crisp white sideline borders
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.92)';
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.moveTo(bl.sx, bl.sy);
+      ctx.lineTo(tl.sx, tl.sy);
+      ctx.moveTo(br.sx, br.sy);
+      ctx.lineTo(tr.sx, tr.sy);
+      ctx.stroke();
+
+      // 7) Far Goal Frame & Net (opponent end)
+      const gH = Math.max(26, H * 0.056);
+      ctx.save();
+      ctx.fillStyle = 'rgba(2, 6, 23, 0.36)';
+      ctx.fillRect(tl.sx, tl.sy - gH, tr.sx - tl.sx, gH);
+      // Net mesh lines
+      ctx.strokeStyle = 'rgba(226, 232, 240, 0.24)';
+      ctx.lineWidth = 1;
+      const netCols = 14;
+      for (let i = 1; i < netCols; i++) {
+        const nx = tl.sx + ((tr.sx - tl.sx) * i) / netCols;
+        ctx.beginPath();
+        ctx.moveTo(nx, tl.sy - gH);
+        ctx.lineTo(nx, tl.sy);
+        ctx.stroke();
+      }
+      for (let j = 1; j < 4; j++) {
+        const ny = tl.sy - (gH * j) / 4;
+        ctx.beginPath();
+        ctx.moveTo(tl.sx, ny);
+        ctx.lineTo(tr.sx, ny);
+        ctx.stroke();
+      }
+      // Brushed-aluminum goalposts & crossbar
+      ctx.strokeStyle = '#E2E8F0';
+      ctx.lineWidth = 4;
+      ctx.beginPath();
+      ctx.moveTo(tl.sx, tl.sy);
+      ctx.lineTo(tl.sx, tl.sy - gH);
+      ctx.lineTo(tr.sx, tl.sy - gH);
+      ctx.lineTo(tr.sx, tr.sy);
+      ctx.stroke();
+      ctx.restore();
+
+      // 8) Subtle near goal-post ticks (player end)
+      ctx.strokeStyle = 'rgba(125, 211, 252, 0.78)';
+      ctx.lineWidth = 5;
+      ctx.beginPath();
+      ctx.moveTo(bl.sx, bl.sy - 8);
+      ctx.lineTo(bl.sx, bl.sy + 14);
+      ctx.moveTo(br.sx, br.sy - 8);
+      ctx.lineTo(br.sx, br.sy + 14);
+      ctx.stroke();
     };
 
     const spawnBurst = (sx: number, sy: number, color: string, count: number, power = 160) => {
@@ -582,38 +815,57 @@ export const GoalballCourtCanvas: React.FC<GoalballCourtCanvasProps> = ({
       const v = viewRef.current;
 
       // On ready state, showcase the gleaming golden ball prominently at center court
-      let bx = v.phase === 'ready' ? 0 : v.ballX;
-      let by = v.phase === 'ready' ? 0.48 : v.ballY;
+      let targetBx = v.phase === 'ready' ? 0 : v.ballX;
+      let targetBy = v.phase === 'ready' ? 0.5 : v.ballY;
 
       if (v.phase === 'playing') {
         if (v.youHavePossession || v.opponentHasPossession) {
           // Ball is held securely during post-block micro-pause possession (no auto-throw!)
-          bx = v.ballX;
-          by = v.ballY;
+          targetBx = v.ballX;
+          targetBy = v.ballY;
+          renderBallX += (targetBx - renderBallX) * Math.min(1, dt * 20);
+          renderBallY += (targetBy - renderBallY) * Math.min(1, dt * 20);
+          ballHopPhase = 0;
           trail.length = 0;
         } else {
-          const elapsed = Math.min(0.14, Math.max(0, (Date.now() - v.updatedAt) / 1000));
-          bx = v.ballX + v.ballVx * elapsed;
-          by = v.ballY + v.ballVy * elapsed;
-          if (bx < -0.96) bx = -0.96 + (-0.96 - bx);
-          if (bx > 0.96) bx = 0.96 - (bx - 0.96);
-          by = Math.max(0, Math.min(1, by));
-          ballSpin += dt * (4.5 + v.speedMultiplier * 5.2) * (v.ballVy < 0 ? 1 : -1);
+          const elapsed = Math.min(0.12, Math.max(0, (Date.now() - v.updatedAt) / 1000));
+          targetBx = v.ballX + v.ballVx * elapsed;
+          targetBy = v.ballY + v.ballVy * elapsed;
+          if (targetBx < -0.96) targetBx = -0.96 + (-0.96 - targetBx);
+          if (targetBx > 0.96) targetBx = 0.96 - (targetBx - 0.96);
+          targetBy = Math.max(0, Math.min(1, targetBy));
+
+          // Snap immediately on serve/reset teleports; otherwise blend silky-smooth at 60fps
+          const jumpDist = Math.hypot(targetBx - renderBallX, targetBy - renderBallY);
+          if (jumpDist > 0.35) {
+            renderBallX = targetBx;
+            renderBallY = targetBy;
+            trail.length = 0;
+          } else {
+            const lerp = Math.min(1, dt * 22);
+            renderBallX += (targetBx - renderBallX) * lerp;
+            renderBallY += (targetBy - renderBallY) * lerp;
+          }
+
+          ballSpin += dt * (4.8 + v.speedMultiplier * 5.6) * (v.ballVy < 0 ? 1 : -1);
+          ballHopPhase += dt * (7.2 + v.speedMultiplier * 2.5);
 
           const pulsed = goalballAudio.tickBallSound(
-            bx,
-            by,
+            renderBallX,
+            renderBallY,
             v.ballVy,
             v.speedMultiplier,
             v.ballTargetLane
           );
           if (pulsed) {
-            const bp = project(bx, by, W, H);
+            const bp = project(renderBallX, renderBallY, W, H);
             const ringColor =
               v.ballVy < 0
-                ? v.speedMultiplier >= 2
-                  ? 'rgba(251, 146, 60, 0.92)'
-                  : 'rgba(254, 240, 138, 0.88)'
+                ? v.ballTargetLane === -1
+                  ? 'rgba(56, 189, 248, 0.9)'
+                  : v.ballTargetLane === 1
+                    ? 'rgba(251, 191, 36, 0.95)'
+                    : 'rgba(241, 245, 249, 0.88)'
                 : 'rgba(226, 232, 240, 0.55)';
             ripples.push({
               x: bp.sx,
@@ -625,10 +877,13 @@ export const GoalballCourtCanvas: React.FC<GoalballCourtCanvasProps> = ({
             });
           }
 
-          trail.push({ x: bx, y: by, life: 1 });
-          if (trail.length > 22) trail.shift();
+          trail.push({ x: renderBallX, y: renderBallY, life: 1 });
+          if (trail.length > 26) trail.shift();
         }
       } else {
+        renderBallX = targetBx;
+        renderBallY = targetBy;
+        ballHopPhase = 0;
         trail.length = 0;
         // Subtle gentle ambient spin at center court on ready screen
         if (v.phase === 'ready') {
@@ -636,16 +891,18 @@ export const GoalballCourtCanvas: React.FC<GoalballCourtCanvasProps> = ({
         }
       }
 
+      const bx = renderBallX;
+      const by = renderBallY;
       cbRef.current?.(bx, by);
 
-      // Smooth defender glide animations
-      const targetPX = v.yourLane * 0.62;
-      const targetPY = v.yourDepth === 0 ? 0.05 : v.yourDepth === 1 ? 0.13 : 0.21;
+      // Smooth defender glide animations matched exactly to engine LANE_TO_X (±0.72) & DEPTH_FROM_GOAL_Y
+      const targetPX = v.yourLane * 0.72;
+      const targetPY = v.yourDepth === 0 ? 0.04 : v.yourDepth === 1 ? 0.095 : 0.15;
       smoothPlayerX += (targetPX - smoothPlayerX) * Math.min(1, dt * 16);
       smoothPlayerY += (targetPY - smoothPlayerY) * Math.min(1, dt * 16);
 
-      const targetOX = v.opponentLane * 0.62;
-      const targetOY = v.opponentDepth === 0 ? 0.94 : v.opponentDepth === 1 ? 0.85 : 0.76;
+      const targetOX = v.opponentLane * 0.72;
+      const targetOY = v.opponentDepth === 0 ? 0.96 : v.opponentDepth === 1 ? 0.905 : 0.85;
       smoothOppX += (targetOX - smoothOppX) * Math.min(1, dt * 12);
       smoothOppY += (targetOY - smoothOppY) * Math.min(1, dt * 12);
 
@@ -698,22 +955,42 @@ export const GoalballCourtCanvas: React.FC<GoalballCourtCanvasProps> = ({
         shake = 0;
       }
 
-      // Subtle real-life camera flashes across the packed grandstands (keeps stadium alive!)
+      // Render the full-screen elongated Goalball court and active lane corridor
+      const activeBallLane =
+        v.phase === 'playing' && !v.youHavePossession && !v.opponentHasPossession
+          ? v.ballTargetLane
+          : null;
+      drawElongatedCourt(W, H, activeBallLane, v.yourLane, v.yourDefending);
+
+      // Subtle predicted lane trajectory guide from ball toward its destination lane
+      if (v.phase === 'playing' && !v.youHavePossession && !v.opponentHasPossession && Math.abs(v.ballVy) > 0.01) {
+        const destY = v.ballVy < 0 ? 0.04 : 0.96;
+        const destX = v.ballTargetLane * 0.72;
+        const pStart = project(bx, by, W, H);
+        const pEnd = project(destX, destY, W, H);
+        ctx.save();
+        ctx.strokeStyle =
+          v.ballTargetLane === -1
+            ? 'rgba(56, 189, 248, 0.34)'
+            : v.ballTargetLane === 1
+              ? 'rgba(251, 191, 36, 0.34)'
+              : 'rgba(241, 245, 249, 0.28)';
+        ctx.lineWidth = 2.5;
+        ctx.setLineDash([8, 10]);
+        ctx.beginPath();
+        ctx.moveTo(pStart.sx, pStart.sy);
+        ctx.lineTo(pEnd.sx, pEnd.sy);
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      // Subtle distant arena camera flashes along top bleachers
       nextFlashTimer -= dt;
       if (nextFlashTimer <= 0) {
-        nextFlashTimer = 0.25 + Math.random() * 0.65;
-        const side = Math.random();
-        const fx =
-          side < 0.38
-            ? W * (0.04 + Math.random() * 0.26)
-            : side < 0.76
-              ? W * (0.7 + Math.random() * 0.26)
-              : W * (0.32 + Math.random() * 0.36);
-        const fy =
-          side < 0.76
-            ? H * (0.24 + Math.random() * 0.22)
-            : H * (0.31 + Math.random() * 0.1);
-        crowdFlashes.push({ x: fx, y: fy, life: 0, maxLife: 0.22 + Math.random() * 0.16, radius: 5 + Math.random() * 6 });
+        nextFlashTimer = 0.35 + Math.random() * 0.85;
+        const fx = W * (0.06 + Math.random() * 0.88);
+        const fy = H * (0.02 + Math.random() * 0.065);
+        crowdFlashes.push({ x: fx, y: fy, life: 0, maxLife: 0.2 + Math.random() * 0.14, radius: 4 + Math.random() * 5 });
       }
       for (let i = crowdFlashes.length - 1; i >= 0; i--) {
         const cf = crowdFlashes[i];
@@ -722,7 +999,7 @@ export const GoalballCourtCanvas: React.FC<GoalballCourtCanvasProps> = ({
           crowdFlashes.splice(i, 1);
           continue;
         }
-        const a = Math.sin((cf.life / cf.maxLife) * Math.PI) * 0.85;
+        const a = Math.sin((cf.life / cf.maxLife) * Math.PI) * 0.7;
         const fg = ctx.createRadialGradient(cf.x, cf.y, 0.5, cf.x, cf.y, cf.radius);
         fg.addColorStop(0, `rgba(255, 255, 255, ${a.toFixed(2)})`);
         fg.addColorStop(1, 'rgba(255, 255, 255, 0)');
@@ -811,8 +1088,16 @@ export const GoalballCourtCanvas: React.FC<GoalballCourtCanvasProps> = ({
         isYou: false,
       });
 
-      // Depth-sort ball and near player athlete cleanly
+      // Depth-sort ball (with subtle natural rolling hop offset) and near player athlete cleanly
       const ballProj = project(bx, by, W, H);
+      const flightHopFactor =
+        v.phase === 'playing' && !v.youHavePossession && !v.opponentHasPossession
+          ? Math.max(0.2, Math.min(1, v.ballVy < 0 ? by : 1 - by))
+          : 0;
+      const ballHopOffset =
+        flightHopFactor > 0
+          ? Math.abs(Math.sin(ballHopPhase)) * 12 * ballProj.scale * flightHopFactor
+          : 0;
       const nearProj = project(smoothPlayerX, smoothPlayerY, W, H);
 
       const drawNearPlayer = () =>
@@ -832,11 +1117,11 @@ export const GoalballCourtCanvas: React.FC<GoalballCourtCanvasProps> = ({
         });
 
       if (by > smoothPlayerY) {
-        drawBellBall(ballProj.sx, ballProj.sy, ballProj.scale, v.speedMultiplier);
+        drawBellBall(ballProj.sx, ballProj.sy - ballHopOffset, ballProj.scale, v.speedMultiplier);
         drawNearPlayer();
       } else {
         drawNearPlayer();
-        drawBellBall(ballProj.sx, ballProj.sy, ballProj.scale, v.speedMultiplier);
+        drawBellBall(ballProj.sx, ballProj.sy - ballHopOffset, ballProj.scale, v.speedMultiplier);
       }
 
       // Draw sparks & confetti

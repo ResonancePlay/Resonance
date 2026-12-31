@@ -333,6 +333,7 @@ function extractCode(input: string): string {
 interface CreateTableModalProps {
   open: boolean;
   isServerOnline: boolean;
+  initialGame?: GameType;
   onClose: () => void;
   onCreate: (
     gameType: GameType,
@@ -354,6 +355,7 @@ interface CreateTableModalProps {
 export const CreateTableModal: React.FC<CreateTableModalProps> = ({
   open,
   isServerOnline,
+  initialGame,
   onClose,
   onCreate,
   onStartOfflineBot,
@@ -394,8 +396,9 @@ export const CreateTableModal: React.FC<CreateTableModalProps> = ({
       setMode(isServerOnline ? 'online' : 'bot');
       setTableName('');
       setIsPrivate(false);
+      if (initialGame) setGameType(initialGame);
     }
-  }, [open, isServerOnline]);
+  }, [open, isServerOnline, initialGame]);
 
   if (!open) return null;
 

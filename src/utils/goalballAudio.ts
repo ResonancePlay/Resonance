@@ -319,28 +319,35 @@ class GoalballAudioEngine {
       this.lastWallSide = null;
     }
 
-    // Pulse cadence rises naturally with proximity AND ball velocity
+    // Pulse cadence rises naturally with proximity AND ball velocity across the longer court
     const baseInterval = approaching
-      ? Math.max(0.085, 0.27 - proximity * 0.135)
-      : Math.max(0.18, 0.34 - (1 - proximity) * 0.04);
-    const interval = Math.max(0.072, baseInterval / Math.max(1, Math.pow(speedMultiplier, 0.68)));
+      ? Math.max(0.082, 0.29 - proximity * 0.155)
+      : Math.max(0.19, 0.36 - (1 - proximity) * 0.045);
+    const interval = Math.max(0.068, baseInterval / Math.max(1, Math.pow(speedMultiplier, 0.65)));
 
     if (now - this.lastPulseTime < interval) return false;
     this.lastPulseTime = now;
 
-    // Determine effective spatial lane (Left: -0.90, Center: 0.0, Right: +0.90)
+    // Determine effective spatial lane (Left: -0.95, Center: 0.0, Right: +0.95)
     const derivedLane: GoalballLane =
       targetLane !== undefined
         ? targetLane
-        : ballX < -0.32
+        : ballX < -0.36
           ? -1
-          : ballX > 0.32
+          : ballX > 0.36
             ? 1
             : 0;
-    const continuousPan = Math.max(-0.96, Math.min(0.96, ballX * 1.15));
+    // Blend instantaneous position with target lane destination so players immediately hear Left vs Center vs Right
+    const posPan = Math.max(-0.96, Math.min(0.96, (ballX / 0.72) * 0.92));
+    const destPan = LANE_STEREO_PAN[derivedLane];
+    const blendDestWeight = approaching ? (1 - proximity) * 0.42 + 0.18 : 0.32;
+    const continuousPan = Math.max(
+      -0.96,
+      Math.min(0.96, posPan * (1 - blendDestWeight) + destPan * blendDestWeight)
+    );
 
     // More dry presence up close, airier gymnasium reverb further away
-    const reverbAmount = approaching ? 0.14 + (1 - proximity) * 0.5 : 0.4 + (1 - proximity) * 0.34;
+    const reverbAmount = approaching ? 0.12 + (1 - proximity) * 0.52 : 0.42 + (1 - proximity) * 0.34;
     const dest = this.routePanned(ctx, continuousPan, reverbAmount);
 
     // Subtle proximity lowpass filter (muffled when far, crisp & bright as ball approaches)
@@ -393,52 +400,52 @@ class GoalballAudioEngine {
     thump.start(now);
     thump.stop(now + 0.068);
 
-    // 3) Distinct per-lane brass Goalball bell signature (mono-friendly!)
-    //    Left (-1): Low pitch, warm muted tone (~250–340 Hz)
-    //    Center (0): Mid pitch, balanced double-pulse (~440–560 Hz)
-    //    Right (+1): High pitch, bright harmonic tone (~698–920 Hz + overtone)
-    const speedPitchBoost = Math.min(180, (speedMultiplier - 1) * 75);
-    const ampScale = approaching ? 0.9 + proximity * 0.85 : 0.32 + proximity * 0.3;
+    // 3) Distinct per-lane brass Goalball bell signature (unmistakable in stereo AND mono!)
+    //    Left (-1): Low warm muted bass-triangle (~195–265 Hz)
+    //    Center (0): Mid neutral balanced double-pulse sine (~440–530 Hz)
+    //    Right (+1): High bright shimmering bell (~784–980 Hz + 2x harmonic)
+    const speedPitchBoost = Math.min(160, (speedMultiplier - 1) * 65);
+    const ampScale = approaching ? 0.92 + proximity * 0.85 : 0.34 + proximity * 0.32;
 
     if (derivedLane === -1) {
-      const f = 240 + proximity * 90 + speedPitchBoost * 0.45;
+      const f = 196 + proximity * 68 + speedPitchBoost * 0.35;
       const osc = ctx.createOscillator();
       const g = ctx.createGain();
       const lp = ctx.createBiquadFilter();
       lp.type = 'lowpass';
-      lp.frequency.value = 520 + proximity * 400;
+      lp.frequency.value = 460 + proximity * 320;
       osc.type = 'triangle';
       osc.frequency.setValueAtTime(f, now);
-      osc.frequency.exponentialRampToValueAtTime(approaching ? f * 1.03 : f * 0.94, now + 0.11);
+      osc.frequency.exponentialRampToValueAtTime(approaching ? f * 1.03 : f * 0.93, now + 0.12);
       g.gain.setValueAtTime(0.001, now);
-      g.gain.linearRampToValueAtTime(0.11 * ampScale, now + 0.006);
-      g.gain.exponentialRampToValueAtTime(0.001, now + 0.115);
+      g.gain.linearRampToValueAtTime(0.13 * ampScale, now + 0.006);
+      g.gain.exponentialRampToValueAtTime(0.001, now + 0.125);
       osc.connect(lp);
       lp.connect(g);
       g.connect(proxFilter);
       osc.start(now);
-      osc.stop(now + 0.13);
+      osc.stop(now + 0.14);
     } else if (derivedLane === 0) {
-      const f = 435 + proximity * 120 + speedPitchBoost * 0.7;
-      [0, 0.042].forEach((offset, idx) => {
+      const f = 440 + proximity * 90 + speedPitchBoost * 0.55;
+      [0, 0.044].forEach((offset, idx) => {
         const t = now + offset;
         const osc = ctx.createOscillator();
         const g = ctx.createGain();
         osc.type = 'sine';
         osc.frequency.setValueAtTime(idx === 0 ? f : f * 1.06, t);
         g.gain.setValueAtTime(0.001, t);
-        g.gain.linearRampToValueAtTime((idx === 0 ? 0.085 : 0.068) * ampScale, t + 0.004);
-        g.gain.exponentialRampToValueAtTime(0.001, t + 0.036);
+        g.gain.linearRampToValueAtTime((idx === 0 ? 0.09 : 0.072) * ampScale, t + 0.004);
+        g.gain.exponentialRampToValueAtTime(0.001, t + 0.038);
         osc.connect(g);
         g.connect(proxFilter);
         osc.start(t);
-        osc.stop(t + 0.042);
+        osc.stop(t + 0.044);
       });
     } else {
-      const f = 698.46 + proximity * 190 + speedPitchBoost;
+      const f = 783.99 + proximity * 195 + speedPitchBoost * 0.95;
       [
-        { ratio: 1, type: 'triangle' as OscillatorType, amp: 0.075, decay: 0.095 },
-        { ratio: 2.0, type: 'sine' as OscillatorType, amp: 0.045, decay: 0.068 },
+        { ratio: 1, type: 'triangle' as OscillatorType, amp: 0.08, decay: 0.095 },
+        { ratio: 2.0, type: 'sine' as OscillatorType, amp: 0.05, decay: 0.072 },
       ].forEach((p) => {
         const osc = ctx.createOscillator();
         const g = ctx.createGain();
@@ -478,25 +485,25 @@ class GoalballAudioEngine {
     const amp = Math.max(0.35, Math.min(1.4, intensity));
 
     if (lane === -1) {
-      // Left: Low pitch, muted warm tone
+      // Left: Low warm muted bass-triangle (~196 Hz)
       const osc = ctx.createOscillator();
       const lp = ctx.createBiquadFilter();
       const gain = ctx.createGain();
       osc.type = 'triangle';
       lp.type = 'lowpass';
-      lp.frequency.value = 460;
-      osc.frequency.setValueAtTime(220, now);
-      osc.frequency.exponentialRampToValueAtTime(196, now + 0.11);
+      lp.frequency.value = 440;
+      osc.frequency.setValueAtTime(196, now);
+      osc.frequency.exponentialRampToValueAtTime(174, now + 0.12);
       gain.gain.setValueAtTime(0.001, now);
-      gain.gain.linearRampToValueAtTime(0.22 * amp, now + 0.006);
-      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.125);
+      gain.gain.linearRampToValueAtTime(0.24 * amp, now + 0.006);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.135);
       osc.connect(lp);
       lp.connect(gain);
       gain.connect(dest);
       osc.start(now);
-      osc.stop(now + 0.14);
+      osc.stop(now + 0.15);
     } else if (lane === 0) {
-      // Center: Mid pitch, balanced double-click neutral chime
+      // Center: Mid pitch, balanced double-click neutral chime (~440 Hz)
       [0, 0.048].forEach((offset, i) => {
         const t = now + offset;
         const osc = ctx.createOscillator();
@@ -504,7 +511,7 @@ class GoalballAudioEngine {
         osc.type = 'sine';
         osc.frequency.setValueAtTime(i === 0 ? 440 : 493.88, t);
         gain.gain.setValueAtTime(0.001, t);
-        gain.gain.linearRampToValueAtTime((i === 0 ? 0.17 : 0.14) * amp, t + 0.004);
+        gain.gain.linearRampToValueAtTime((i === 0 ? 0.18 : 0.14) * amp, t + 0.004);
         gain.gain.exponentialRampToValueAtTime(0.001, t + 0.04);
         osc.connect(gain);
         gain.connect(dest);
@@ -512,17 +519,17 @@ class GoalballAudioEngine {
         osc.stop(t + 0.048);
       });
     } else {
-      // Right: High pitch, brighter harmonic tone
+      // Right: High pitch, brighter harmonic bell (~784 Hz + overtones)
       [
-        { ratio: 1, type: 'triangle' as OscillatorType, peak: 0.14, decay: 0.13 },
-        { ratio: 2.0, type: 'sine' as OscillatorType, peak: 0.09, decay: 0.1 },
-        { ratio: 3.0, type: 'sine' as OscillatorType, peak: 0.04, decay: 0.075 },
+        { ratio: 1, type: 'triangle' as OscillatorType, peak: 0.145, decay: 0.13 },
+        { ratio: 2.0, type: 'sine' as OscillatorType, peak: 0.095, decay: 0.1 },
+        { ratio: 3.0, type: 'sine' as OscillatorType, peak: 0.045, decay: 0.075 },
       ].forEach((h) => {
         const osc = ctx.createOscillator();
         const gain = ctx.createGain();
         osc.type = h.type;
-        osc.frequency.setValueAtTime(698.46 * h.ratio, now);
-        osc.frequency.exponentialRampToValueAtTime(718 * h.ratio, now + h.decay);
+        osc.frequency.setValueAtTime(783.99 * h.ratio, now);
+        osc.frequency.exponentialRampToValueAtTime(810 * h.ratio, now + h.decay);
         gain.gain.setValueAtTime(0.001, now);
         gain.gain.linearRampToValueAtTime(h.peak * amp, now + 0.005);
         gain.gain.exponentialRampToValueAtTime(0.001, now + h.decay);
@@ -583,6 +590,39 @@ class GoalballAudioEngine {
     }
 
     this.playLaneSignature(targetViewerLane, 1.05, pan);
+  }
+
+  /**
+   * Distant launch cue for incoming opponent throws and serves.
+   * Always accepts the lane in the RECEIVER'S perspective so Left/Right stereo is never mirrored!
+   */
+  public playIncomingThrowCue(viewerTargetLane: GoalballLane, speedMultiplier = 1): void {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    const pan = LANE_STEREO_PAN[viewerTargetLane];
+    const dest = this.routePanned(ctx, pan, 0.52);
+
+    if (this.noiseBuffer) {
+      const whoosh = ctx.createBufferSource();
+      whoosh.buffer = this.noiseBuffer;
+      const bp = ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.setValueAtTime(340, now);
+      bp.frequency.exponentialRampToValueAtTime(1080 + Math.min(500, speedMultiplier * 160), now + 0.14);
+      bp.Q.value = 1.6;
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.001, now);
+      g.gain.linearRampToValueAtTime(0.14, now + 0.016);
+      g.gain.exponentialRampToValueAtTime(0.001, now + 0.17);
+      whoosh.connect(bp);
+      bp.connect(g);
+      g.connect(dest);
+      whoosh.start(now, Math.random() * 0.4, 0.19);
+    }
+
+    // Immediate lane signature on the receiver's side telegraphs Left / Center / Right from launch
+    this.playLaneSignature(viewerTargetLane, 0.78, pan);
   }
 
   private playWallKnock(ctx: AudioContext, pan: number): void {

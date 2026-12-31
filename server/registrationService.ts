@@ -21,6 +21,11 @@ export interface PlayerRegistrationInput {
   phone: unknown;
   countryCode?: unknown;
   countryName?: unknown;
+  gender?: unknown;
+  ageConfirmed13Plus?: unknown;
+  authMethod?: unknown;
+  phoneVerified?: unknown;
+  email?: unknown;
   playerId?: unknown;
   locale?: unknown;
 }
@@ -32,6 +37,11 @@ export interface StoredRegistration {
   countryCode: string;
   countryName: string;
   phone: string;
+  gender?: 'male' | 'female';
+  ageConfirmed13Plus?: boolean;
+  authMethod?: 'phone' | 'google' | 'apple';
+  phoneVerified?: boolean;
+  email?: string;
   locale: 'en' | 'ar' | 'pl' | 'es';
   createdAt: string;
   emailSent: boolean;
@@ -43,6 +53,11 @@ export interface RegistrationResult {
   nickname: string;
   countryCode: string;
   phone: string;
+  gender?: 'male' | 'female';
+  ageConfirmed13Plus: boolean;
+  authMethod: 'phone' | 'google' | 'apple';
+  phoneVerified: boolean;
+  email?: string;
   emailSent: boolean;
 }
 
@@ -86,23 +101,39 @@ export function isRateLimited(ip: string): boolean {
   return false;
 }
 
+export function isNicknameTaken(rawNickname: string, excludePlayerId?: string): boolean {
+  const cleaned = stripControls(String(rawNickname || '')).trim().toLowerCase();
+  if (cleaned.length < 2) return false;
+  const exclude = String(excludePlayerId || '').trim();
+  for (const rec of readRegistrations()) {
+    if (exclude && rec.playerId === exclude) continue;
+    if (String(rec.nickname || '').trim().toLowerCase() === cleaned) return true;
+  }
+  return false;
+}
+
 export function validateRegistrationInput(input: PlayerRegistrationInput): {
   nickname: string;
   countryCode: string;
   countryName: string;
   phone: string;
+  gender: 'male' | 'female';
+  ageConfirmed13Plus: boolean;
+  authMethod: 'phone' | 'google' | 'apple';
+  phoneVerified: boolean;
+  email?: string;
   playerId: string;
   locale: 'en' | 'ar' | 'pl' | 'es';
 } {
   if (typeof input?.nickname !== 'string' || typeof input?.phone !== 'string') {
-    throw Object.assign(new Error('Please enter both your nickname and phone number.'), {
+    throw Object.assign(new Error('Please enter both your username and phone number.'), {
       statusCode: 400,
     });
   }
 
   const nickname = stripControls(input.nickname).trim().slice(0, 24);
   if (nickname.length < 2) {
-    throw Object.assign(new Error('Nickname must be at least 2 characters.'), {
+    throw Object.assign(new Error('Username must be at least 2 characters.'), {
       statusCode: 400,
     });
   }
@@ -121,6 +152,28 @@ export function validateRegistrationInput(input: PlayerRegistrationInput): {
   }
   const phone = rawPhone.slice(0, 28);
 
+  const rawGender = typeof input.gender === 'string' ? input.gender.trim().toLowerCase() : '';
+  if (rawGender !== 'male' && rawGender !== 'female') {
+    throw Object.assign(new Error('Please select Male or Female.'), {
+      statusCode: 400,
+    });
+  }
+  const gender: 'male' | 'female' = rawGender;
+
+  if (input.ageConfirmed13Plus !== true) {
+    throw Object.assign(new Error('Please confirm that you are 13 years or older.'), {
+      statusCode: 400,
+    });
+  }
+
+  const authMethod: 'phone' | 'google' | 'apple' =
+    input.authMethod === 'google' || input.authMethod === 'apple' ? input.authMethod : 'phone';
+
+  const phoneVerified = input.phoneVerified === true;
+
+  const rawEmail = typeof input.email === 'string' ? stripControls(input.email).trim().slice(0, 120) : '';
+  const email = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(rawEmail) ? rawEmail : undefined;
+
   const rawCountryCode =
     typeof input.countryCode === 'string' ? stripControls(input.countryCode).trim() : '';
   const countryCode = /^\+\d{1,5}$/.test(rawCountryCode) ? rawCountryCode : '';
@@ -138,7 +191,19 @@ export function validateRegistrationInput(input: PlayerRegistrationInput): {
   const locale: 'en' | 'ar' | 'pl' | 'es' =
     input.locale === 'ar' || input.locale === 'pl' || input.locale === 'es' ? input.locale : 'en';
 
-  return { nickname, countryCode, countryName, phone, playerId: playerId || 'unknown', locale };
+  return {
+    nickname,
+    countryCode,
+    countryName,
+    phone,
+    gender,
+    ageConfirmed13Plus: true,
+    authMethod,
+    phoneVerified,
+    email,
+    playerId: playerId || 'unknown',
+    locale,
+  };
 }
 
 function getSafeStorePath(): string | null {
@@ -180,30 +245,52 @@ function buildMailContent(record: {
   countryName: string;
   countryCode: string;
   phone: string;
+  gender?: 'male' | 'female';
+  ageConfirmed13Plus?: boolean;
+  authMethod?: 'phone' | 'google' | 'apple';
+  phoneVerified?: boolean;
+  email?: string;
   locale: string;
   createdAt: string;
 }) {
   const countryLabel = record.countryName
     ? `${record.countryName}${record.countryCode ? ` (${record.countryCode})` : ''}`
     : record.countryCode || 'Unknown';
+  const genderLabel = record.gender
+    ? record.gender === 'male'
+      ? 'Male'
+      : 'Female'
+    : 'Not provided';
+  const authLabel = record.authMethod ? record.authMethod.toUpperCase() : 'PHONE';
+  const verifiedLabel = record.phoneVerified ? 'Yes (OTP verified)' : 'No';
+  const ageLabel = record.ageConfirmed13Plus ? 'Confirmed (13+)' : 'Not provided';
+
   const subject = `Resonance — New Player Joined: ${stripControls(record.nickname)}`;
   const text = [
     'A new player joined Resonance.',
     '',
-    `Nickname: ${record.nickname}`,
-    `Country: ${countryLabel}`,
-    `Phone Number: ${record.phone}`,
-    `Language: ${record.locale.toUpperCase()}`,
+    `Username: ${record.nickname}`,
+    `Sign-In Method: ${authLabel}`,
+    `Phone Number: ${record.phone} (Verified: ${verifiedLabel})`,
+    ...(record.email ? [`Email: ${record.email}`] : []),
+    `Gender: ${genderLabel}`,
+    `Age 13+ Confirmed: ${ageLabel}`,
+    `Country (Auto-detected): ${countryLabel}`,
+    `Language (Auto-detected): ${record.locale.toUpperCase()}`,
     `Joined At: ${record.createdAt}`,
   ].join('\n');
 
   const html = `
     <div style="font-family:system-ui,-apple-system,sans-serif;background:#0e1116;color:#f1f5f9;padding:24px;border-radius:12px;max-width:480px">
       <h2 style="margin:0 0 12px;color:#e5a93b">New Player Joined Resonance</h2>
-      <p style="margin:6px 0"><strong>Nickname:</strong> ${escapeHtml(record.nickname)}</p>
-      <p style="margin:6px 0"><strong>Country:</strong> ${escapeHtml(countryLabel)}</p>
-      <p style="margin:6px 0"><strong>Phone Number:</strong> ${escapeHtml(record.phone)}</p>
-      <p style="margin:6px 0"><strong>Language:</strong> ${escapeHtml(record.locale.toUpperCase())}</p>
+      <p style="margin:6px 0"><strong>Username:</strong> ${escapeHtml(record.nickname)}</p>
+      <p style="margin:6px 0"><strong>Sign-In Method:</strong> ${escapeHtml(authLabel)}</p>
+      <p style="margin:6px 0"><strong>Phone Number:</strong> ${escapeHtml(record.phone)} (${escapeHtml(verifiedLabel)})</p>
+      ${record.email ? `<p style="margin:6px 0"><strong>Email:</strong> ${escapeHtml(record.email)}</p>` : ''}
+      <p style="margin:6px 0"><strong>Gender:</strong> ${escapeHtml(genderLabel)}</p>
+      <p style="margin:6px 0"><strong>Age 13+:</strong> ${escapeHtml(ageLabel)}</p>
+      <p style="margin:6px 0"><strong>Country (Auto-detected):</strong> ${escapeHtml(countryLabel)}</p>
+      <p style="margin:6px 0"><strong>Language (Auto-detected):</strong> ${escapeHtml(record.locale.toUpperCase())}</p>
       <p style="margin:12px 0 0;font-size:12px;color:#94a3b8">Joined at ${escapeHtml(record.createdAt)}</p>
     </div>
   `.trim();
@@ -279,6 +366,11 @@ async function tryDeliverEmail(record: {
   countryName: string;
   countryCode: string;
   phone: string;
+  gender?: 'male' | 'female';
+  ageConfirmed13Plus?: boolean;
+  authMethod?: 'phone' | 'google' | 'apple';
+  phoneVerified?: boolean;
+  email?: string;
   locale: string;
   createdAt: string;
 }): Promise<{ emailSent: boolean; deliveryMode: 'resend' | 'smtp' | 'queued' }> {
@@ -351,14 +443,38 @@ export async function flushPendingRegistrationEmails(): Promise<number> {
 export async function registerPlayerAndNotify(
   input: PlayerRegistrationInput
 ): Promise<RegistrationResult> {
-  const { nickname, countryCode, countryName, phone, playerId, locale } =
-    validateRegistrationInput(input);
+  const {
+    nickname,
+    countryCode,
+    countryName,
+    phone,
+    gender,
+    ageConfirmed13Plus,
+    authMethod,
+    phoneVerified,
+    email,
+    playerId,
+    locale,
+  } = validateRegistrationInput(input);
+
+  if (isNicknameTaken(nickname, playerId)) {
+    throw Object.assign(
+      new Error('That username is already taken. Please choose another one.'),
+      { statusCode: 409 }
+    );
+  }
+
   const createdAt = new Date().toISOString();
   const delivery = await tryDeliverEmail({
     nickname,
     countryName,
     countryCode,
     phone,
+    gender,
+    ageConfirmed13Plus,
+    authMethod,
+    phoneVerified,
+    email,
     locale,
     createdAt,
   });
@@ -371,6 +487,11 @@ export async function registerPlayerAndNotify(
     countryCode,
     countryName,
     phone,
+    gender,
+    ageConfirmed13Plus,
+    authMethod,
+    phoneVerified,
+    email,
     locale,
     createdAt,
     emailSent: delivery.emailSent,
@@ -383,6 +504,44 @@ export async function registerPlayerAndNotify(
     nickname,
     countryCode,
     phone,
+    gender,
+    ageConfirmed13Plus,
+    authMethod,
+    phoneVerified,
+    email,
     emailSent: delivery.emailSent,
   };
+}
+
+export function deletePlayerRegistration(playerId: string): number {
+  const cleanedId = String(playerId || '').trim();
+  if (!cleanedId || cleanedId === 'unknown') return 0;
+  const records = readRegistrations();
+  const remaining = records.filter((r) => r.playerId !== cleanedId);
+  const removed = records.length - remaining.length;
+  if (removed > 0) {
+    writeRegistrations(remaining);
+  }
+  return removed;
+}
+
+export function getRecentRegisteredPlayers(
+  windowMs: number
+): Array<{ playerId: string; nickname: string; lastActiveAt: number }> {
+  const cutoff = Date.now() - Math.max(0, windowMs);
+  const latest = new Map<string, { playerId: string; nickname: string; lastActiveAt: number }>();
+  for (const r of readRegistrations()) {
+    if (!r?.playerId || r.playerId === 'unknown' || !r.nickname) continue;
+    const ts = Date.parse(r.createdAt);
+    if (!Number.isFinite(ts) || ts < cutoff) continue;
+    const prev = latest.get(r.playerId);
+    if (!prev || ts > prev.lastActiveAt) {
+      latest.set(r.playerId, {
+        playerId: r.playerId,
+        nickname: r.nickname,
+        lastActiveAt: ts,
+      });
+    }
+  }
+  return Array.from(latest.values()).sort((a, b) => b.lastActiveAt - a.lastActiveAt);
 }

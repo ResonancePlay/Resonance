@@ -132,7 +132,7 @@ export function useMultiplayer({
   onSocialAnnouncement,
   onVoiceEmote,
 }: UseMultiplayerOptions) {
-  const [playerId] = useState<string>(() => getOrCreatePlayerId());
+  const [playerId, setPlayerId] = useState<string>(() => getOrCreatePlayerId());
   const [connectionState, setConnectionState] = useState<ConnectionState>('connecting');
   const [onlineCount, setOnlineCount] = useState<number>(1);
   const [onlineUsers, setOnlineUsers] = useState<OnlineUser[]>([]);
@@ -735,6 +735,33 @@ export function useMultiplayer({
     [sendEvent]
   );
 
+  const resetAccount = useCallback(() => {
+    try {
+      localStorage.removeItem(STORAGE_ID_KEY);
+      localStorage.removeItem(STORAGE_NAME_KEY);
+      localStorage.removeItem(STORAGE_FRIENDS_KEY);
+      sessionStorage.removeItem(SESSION_ROOM_KEY);
+    } catch {
+      // ignore storage errors
+    }
+    activeRoomCodeRef.current = null;
+    pendingQueueRef.current = [];
+    replacedByNewerRef.current = false;
+    reconnectAttemptRef.current = 0;
+    const nextId = getOrCreatePlayerId();
+    setPlayerId(nextId);
+    setRoom(null);
+    setFriends([]);
+    setIncomingRequests([]);
+    setOutgoingRequests([]);
+    setDirectMessages([]);
+    setRoomInvite(null);
+    setSocialNotice(null);
+    setRoomError(null);
+    setRoomNotice(null);
+    setIsQueued(false);
+  }, []);
+
   return {
     playerId,
     connectionState,
@@ -777,6 +804,7 @@ export function useMultiplayer({
     sendDirectMessage,
     refreshSocial,
     refreshTables,
+    resetAccount,
     dismissRoomInvite: () => setRoomInvite(null),
     clearSocialNotice: () => setSocialNotice(null),
     clearError: () => setRoomError(null),

@@ -157,9 +157,9 @@ export interface GoalballViewState {
 }
 
 export const GOALBALL_TARGET_SCORE = 5;
-export const GOALBALL_BASE_SPEED = 0.27; // court-lengths / second
-export const GOALBALL_SPEED_STEP = 0.045;
-export const GOALBALL_MAX_SPEED = 0.92;
+export const GOALBALL_BASE_SPEED = 0.26; // court-lengths / second (~3.2s travel across elongated court)
+export const GOALBALL_SPEED_STEP = 0.042;
+export const GOALBALL_MAX_SPEED = 0.88;
 export const GOALBALL_SERVE_DELAY = 1.4;
 export const GOALBALL_GOAL_PAUSE = 2.0;
 /** Brief post-block micro-pause enabling optional manual throw (180 ms, within 100–250 ms spec). */
@@ -167,23 +167,23 @@ export const GOALBALL_BLOCK_BUFFER_SEC = 0.18;
 /** Follow-through display window after a throw is released. */
 export const GOALBALL_THROW_RELEASE_SEC = 0.22;
 
-/** Explicit lane stereo pans: Left -0.90, Center 0.0, Right +0.90. */
+/** Explicit lane stereo pans: Left -0.95, Center 0.0, Right +0.95 for sharp directional clarity. */
 export const LANE_STEREO_PAN: Record<GoalballLane, number> = {
-  [-1]: -0.9,
+  [-1]: -0.95,
   0: 0.0,
-  1: 0.9,
+  1: 0.95,
 };
 
 const LANE_TO_X: Record<GoalballLane, number> = {
-  [-1]: -0.66,
+  [-1]: -0.72,
   0: 0,
-  1: 0.66,
+  1: 0.72,
 };
 
 const DEPTH_FROM_GOAL_Y: Record<GoalballDepth, number> = {
-  0: 0.045, // Back — right on goal line
-  1: 0.115, // Middle crease
-  2: 0.185, // Forward — aggressive block
+  0: 0.04, // Back — right on goal line
+  1: 0.095, // Middle crease
+  2: 0.15, // Forward — aggressive block
 };
 
 export function laneToX(lane: GoalballLane): number {
@@ -267,7 +267,7 @@ export function initGoalballGame(startingSeat = 0, autoStart = false): GoalballE
     targetScore: GOALBALL_TARGET_SCORE,
     scores: [0, 0],
     ballX: 0,
-    ballY: seat === 0 ? 0.24 : 0.76,
+    ballY: seat === 0 ? 0.14 : 0.86,
     ballVx: 0,
     ballVy: 0,
     ballTargetLane: 0,
@@ -300,13 +300,15 @@ export function initGoalballGame(startingSeat = 0, autoStart = false): GoalballE
 
 function launchServe(state: GoalballEngineState, names: string[]): void {
   const fromSeat = state.servingSeat === 1 ? 1 : 0;
+  const receiverSeat = fromSeat === 0 ? 1 : 0;
   const targetDirY = fromSeat === 0 ? 1 : -1;
   const lanes: GoalballLane[] = [-1, 0, 1];
   const targetLane = lanes[Math.floor(Math.random() * lanes.length)];
-  const startX = Math.random() * 0.36 - 0.18;
-  const targetX = LANE_TO_X[targetLane] + (Math.random() * 0.1 - 0.05);
-  const startY = fromSeat === 0 ? 0.22 : 0.78;
-  const targetY = fromSeat === 0 ? 0.96 : 0.04;
+  // Launch slightly toward the target lane so trajectory is clean and unmistakably distinct
+  const startX = LANE_TO_X[targetLane] * 0.28 + (Math.random() * 0.12 - 0.06);
+  const targetX = LANE_TO_X[targetLane] + (Math.random() * 0.05 - 0.025);
+  const startY = fromSeat === 0 ? 0.13 : 0.87;
+  const targetY = fromSeat === 0 ? 0.97 : 0.03;
 
   const dx = targetX - startX;
   const dy = targetY - startY;
@@ -337,11 +339,12 @@ function launchServe(state: GoalballEngineState, names: string[]): void {
     state.ballVy = Math.abs(state.ballVy) * targetDirY;
   }
 
+  const receiverViewerLane = worldLaneToViewerLane(targetLane, receiverSeat);
   pushEvent(state, {
     kind: 'serve',
     seat: fromSeat,
-    lane: worldLaneToViewerLane(targetLane, fromSeat === 0 ? 1 : 0),
-    pan: LANE_STEREO_PAN[targetLane],
+    lane: receiverViewerLane,
+    pan: LANE_STEREO_PAN[receiverViewerLane],
     speedMultiplier: getSpeedMultiplier(state),
   });
 }
@@ -561,15 +564,15 @@ function executeThrow(
   const targetWorldLane = resolveThrowWorldLane(seatIndex, target);
   const startY = getPlayerWorldY(seatIndex, player.depth);
   const startX = LANE_TO_X[player.lane];
-  const targetX = LANE_TO_X[targetWorldLane] + (Math.random() * 0.08 - 0.04);
-  const targetY = seatIndex === 0 ? 0.96 : 0.04;
+  const targetX = LANE_TO_X[targetWorldLane] + (Math.random() * 0.05 - 0.025);
+  const targetY = seatIndex === 0 ? 0.97 : 0.03;
 
   const dx = targetX - startX;
   const dy = targetY - startY;
   const dist = Math.hypot(dx, dy) || 1;
 
   state.ballX = startX;
-  state.ballY = seatIndex === 0 ? startY + 0.035 : startY - 0.035;
+  state.ballY = seatIndex === 0 ? startY + 0.03 : startY - 0.03;
   state.ballVx = (dx / dist) * state.currentSpeed;
   state.ballVy = (dy / dist) * state.currentSpeed;
   state.ballTargetLane = targetWorldLane;
@@ -622,9 +625,9 @@ function tryResolveBlock(
   const playerX = LANE_TO_X[player.lane];
 
   const distY = Math.abs(state.ballY - playerWorldY);
-  const hitBandY = 0.08 + Math.min(0.06, state.currentSpeed * 0.08);
+  const hitBandY = 0.075 + Math.min(0.055, state.currentSpeed * 0.075);
   const distX = Math.abs(state.ballX - playerX);
-  const hitBandX = 0.42;
+  const hitBandX = 0.36;
 
   const isApproachingSeat =
     (seatIndex === 0 && state.ballVy < 0) || (seatIndex === 1 && state.ballVy > 0);
@@ -791,7 +794,7 @@ function stepBot(
   if (!state.botDecidedForApproach && distToBot <= reactionRange) {
     state.botDecidedForApproach = true;
     const trueLane: GoalballLane =
-      predictedX < -0.32 ? -1 : predictedX > 0.32 ? 1 : 0;
+      predictedX < -0.36 ? -1 : predictedX > 0.36 ? 1 : 0;
     const misread = Math.random() < errorChance;
     if (misread) {
       const wrongs = ([-1, 0, 1] as GoalballLane[]).filter((l) => l !== trueLane);
